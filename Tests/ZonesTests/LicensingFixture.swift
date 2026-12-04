@@ -57,9 +57,28 @@ final class LicensingFixture {
         suiteName = "LicensingFixture-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         licensing = ZonesLicensing(product: product, defaults: defaults)
-        scriptTrialClock()
-        scriptLicenseStore()
-        scriptReminder()
+        script(licensing)
+    }
+
+    /// Makes the licensing objects a relaunch would: new instances that
+    /// share nothing with `licensing` but this fixture's defaults suite,
+    /// scripted keychain, clock, server and notification centre.
+    ///
+    /// - Returns: The newly made licensing objects.
+    func relaunchedLicensing() -> ZonesLicensing {
+        let relaunched = ZonesLicensing(product: licensing.product, defaults: defaults)
+        script(relaunched)
+
+        return relaunched
+    }
+
+    /// Points every seam of some licensing objects at this fixture.
+    ///
+    /// - Parameter licensing: The licensing objects to script.
+    private func script(_ licensing: ZonesLicensing) {
+        scriptTrialClock(of: licensing)
+        scriptLicenseStore(of: licensing)
+        scriptReminder(of: licensing)
     }
 
     /// Removes the defaults suite the fixture made.
@@ -85,7 +104,9 @@ final class LicensingFixture {
 
     /// Points the trial clock at the scripted time and keychain. A test run
     /// is never a development build, so the clock is enforced.
-    private func scriptTrialClock() {
+    ///
+    /// - Parameter licensing: The licensing objects to script.
+    private func scriptTrialClock(of licensing: ZonesLicensing) {
         let trial = licensing.trialManager
         trial.now = { [unowned self] in self.now }
         trial.readKeychainAnchor = { [unowned self] in self.keychainAnchor }
@@ -94,7 +115,9 @@ final class LicensingFixture {
     }
 
     /// Points the license store at the scripted keychain and server.
-    private func scriptLicenseStore() {
+    ///
+    /// - Parameter licensing: The licensing objects to script.
+    private func scriptLicenseStore(of licensing: ZonesLicensing) {
         let store = licensing.store
         store.readActivation = { [unowned self] in self.activation }
         store.writeActivation = { [unowned self] in self.activation = $0 }
@@ -106,7 +129,9 @@ final class LicensingFixture {
     }
 
     /// Points the reminder at the scripted permission and notification centre.
-    private func scriptReminder() {
+    ///
+    /// - Parameter licensing: The licensing objects to script.
+    private func scriptReminder(of licensing: ZonesLicensing) {
         let reminder = licensing.reminder
         reminder.isBundledApp = { false }
 

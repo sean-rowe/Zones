@@ -36,9 +36,21 @@ final class LicensingTrialSteps {
         static let instanceID = "instance_id"
     }
 
+    /// The punctuation of a URL-encoded form.
+    private enum Form {
+        static let pairSeparator: Character = "&"
+        static let nameValueSeparator: Character = "="
+        static let encodedSpace = "+"
+        static let space = " "
+    }
+
     private var fixture: LicensingFixture?
     private var keyToActivate = ""
     private var activationResult: Result<Void, LicenseStore.ActivationError>?
+
+    /// The reason this scenario's server gives for turning the key down, or
+    /// nil when the scenario scripts no refusal.
+    private var scriptedRefusalReason: String?
 
     deinit {
         fixture?.tearDown()
@@ -79,11 +91,11 @@ final class LicensingTrialSteps {
         }
 
         registry.given("an invalid key") { _ in
-            try self.prepare(key: Expected.revokedKey, answer: Self.refusal(Expected.revokedReason))
+            try self.prepareRefusal(of: Expected.revokedKey, reason: Expected.revokedReason)
         }
 
         registry.given("a key of the wrong shape") { _ in
-            try self.prepare(key: Expected.misshapenKey, answer: Self.refusal(Expected.unknownKeyReason))
+            try self.prepareRefusal(of: Expected.misshapenKey, reason: Expected.unknownKeyReason)
         }
 
         registry.given("an activated licence") { _ in try self.startActivated() }
@@ -97,7 +109,7 @@ final class LicensingTrialSteps {
         registry.when("I forget the licence") { _ in try self.current().licensing.store.deactivate() }
         registry.then("the app is licensed") { _ in try self.assertLicensed() }
         registry.then("it is still licensed after relaunch") { _ in try self.assertActivationRemembered() }
-        registry.then("I am told why it was refused") { _ in self.assertRefusedWithReason() }
+        registry.then("I am told why it was refused") { _ in try self.assertRefusedWithReason() }
         registry.then("the app is no longer licensed") { _ in try self.assertNotLicensed() }
     }
 
@@ -168,6 +180,18 @@ final class LicensingTrialSteps {
         fixture.serverAnswer = answer
         self.fixture = fixture
         keyToActivate = key
+    }
+
+    /// Sets up an unlicensed install about to activate a key the server
+    /// turns down, and notes the reason it will give.
+    ///
+    /// - Parameters:
+    ///   - key: The key the user will enter.
+    ///   - reason: Why the server says it turned the key down.
+    /// - Throws: When the fixture cannot be made.
+    private func prepareRefusal(of key: String, reason: String) throws {
+        try prepare(key: key, answer: Self.refusal(reason))
+        scriptedRefusalReason = reason
     }
 
     /// Sets up an install that already holds an activation.
@@ -256,25 +280,34 @@ final class LicensingTrialSteps {
     }
 
     /// The key and the server's instance id were written where a relaunch
-    /// reads them from.
+    /// reads them from, and licensing objects made anew over that storage
+    /// come up licensed.
     ///
     /// - Throws: When no Given step has set up licensing.
     private func assertActivationRemembered() throws {
+        let fixture = try current()
         let expected = LicenseStore.Activation(key: Expected.validKey, instanceID: Expected.instanceID)
+        let relaunched = fixture.relaunchedLicensing()
 
-        XCTAssertEqual(try current().activation, expected)
+        XCTAssertEqual(fixture.activation, expected)
+        XCTAssertFalse(relaunched.store === fixture.licensing.store, "a relaunch must not reuse the old store")
+        XCTAssertTrue(relaunched.store.isActivated)
+        XCTAssertEqual(relaunched.trialManager.state, .licensed)
     }
 
-    /// The activation failed with the server's own reason.
-    private func assertRefusedWithReason() {
+    /// The activation failed with the reason this scenario's server gave.
+    ///
+    /// - Throws: When the scenario's Given step scripted no refusal.
+    private func assertRefusedWithReason() throws {
+        let expected = try XCTUnwrap(scriptedRefusalReason, "the scenario's Given step scripted no refusal")
+
         guard case .failure(.refused(let reason)) = activationResult else {
             XCTFail("expected a refusal, got \(String(describing: activationResult))")
 
             return
         }
 
-        XCTAssertTrue([Expected.revokedReason, Expected.unknownKeyReason].contains(reason),
-                      "the reason shown must be the server's, got \(reason)")
+        XCTAssertEqual(reason, expected, "the reason shown must be this scenario's server's")
     }
 
     /// Forgetting the licence left nothing stored and the trial clock running.
@@ -296,7 +329,7 @@ final class LicensingTrialSteps {
 
         XCTAssertEqual(request.url?.absoluteString, Expected.activateAddress)
         XCTAssertEqual(request.value(forHTTPHeaderField: Expected.contentTypeHeader), Expected.formContentType)
-        XCTAssertTrue(try Self.formBody(of: request).contains("\(Field.licenseKey)=\(Expected.validKey)"))
+        XCTAssertEqual(try Self.formFields(of: request)[Field.licenseKey], Expected.validKey)
     }
 
     /// A retry sends the identifier stored for this Mac, so it lands on the
@@ -311,7 +344,10 @@ final class LicensingTrialSteps {
         XCTAssertEqual(fixture.requests.count, 2)
 
         for request in fixture.requests {
-            XCTAssertTrue(try Self.formBody(of: request).contains("\(Field.instanceID)=\(remembered)"))
+            let fields = try Self.formFields(of: request)
+
+            XCTAssertEqual(fields[Field.licenseKey], keyToActivate)
+            XCTAssertEqual(fields[Field.instanceID], remembered)
         }
     }
 
@@ -326,12 +362,38 @@ final class LicensingTrialSteps {
         }
     }
 
-    /// A request's body, as the text of the form it carries.
+    /// A request's body, decoded as the form it carries.
     ///
     /// - Parameter request: The request the store sent.
-    /// - Returns: The form, still percent-encoded.
-    /// - Throws: When the request has no body or it is not UTF-8.
-    private static func formBody(of request: URLRequest) throws -> String {
-        try XCTUnwrap(String(data: try XCTUnwrap(request.httpBody), encoding: .utf8))
+    /// - Returns: Each field's percent-decoded value by its percent-decoded
+    ///   name.
+    /// - Throws: When the request has no body, it is not UTF-8, a pair has
+    ///   no "=", a name or value is not validly percent-encoded, or a name
+    ///   is sent twice.
+    private static func formFields(of request: URLRequest) throws -> [String: String] {
+        let body = try XCTUnwrap(String(data: try XCTUnwrap(request.httpBody), encoding: .utf8))
+        var fields: [String: String] = [:]
+
+        for pair in body.split(separator: Form.pairSeparator) {
+            let parts = pair.split(separator: Form.nameValueSeparator, maxSplits: 1, omittingEmptySubsequences: false)
+            let name = try formDecoded(try XCTUnwrap(parts.first))
+            let value = try formDecoded(try XCTUnwrap(parts.dropFirst().first, "\(pair) has no value"))
+
+            XCTAssertNil(fields[name], "\(name) is sent more than once")
+            fields[name] = value
+        }
+
+        return fields
+    }
+
+    /// One name or value of a form, with its encoding undone.
+    ///
+    /// - Parameter text: The name or value as it was sent.
+    /// - Returns: The text with "+" read as a space and percent escapes decoded.
+    /// - Throws: When the text is not validly percent-encoded.
+    private static func formDecoded(_ text: Substring) throws -> String {
+        let spaced = text.replacingOccurrences(of: Form.encodedSpace, with: Form.space)
+
+        return try XCTUnwrap(spaced.removingPercentEncoding, "\(text) is not validly percent-encoded")
     }
 }

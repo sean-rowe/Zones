@@ -21,6 +21,9 @@ public final class WindowRestorer {
 
         /// The margin a rescued window is given inside the display's visible frame.
         static let rescueInset: CGFloat = 40
+
+        /// How many edges the inset is taken from along one axis.
+        static let insetSides: CGFloat = 2
     }
 
     private static let logCategory = "Memory"
@@ -246,6 +249,25 @@ public final class WindowRestorer {
         return CoordinateConverter.appKitToCG(zoneFrames[clampedIndex])
     }
 
+    /// Where a stranded window goes: the top-left of the visible area, inset
+    /// from its edges and shrunk to fit inside them.
+    ///
+    /// The top edge is placed from the shrunk height. Placing it from the
+    /// window's own height pushed a window taller than the display below the
+    /// visible area by the inset.
+    ///
+    /// - Parameters:
+    ///   - size: the stranded window's size.
+    ///   - visible: the display's visible frame, in AppKit coordinates.
+    /// - Returns: the frame to move the window to, in AppKit coordinates.
+    static func rescueFrame(for size: CGSize, in visible: NSRect) -> NSRect {
+        let inset = Metrics.rescueInset
+        let width = min(size.width, visible.width - Metrics.insetSides * inset)
+        let height = min(size.height, visible.height - Metrics.insetSides * inset)
+
+        return NSRect(x: visible.minX + inset, y: visible.maxY - height - inset, width: width, height: height)
+    }
+
     /// Moves a stranded window onto the first display.
     ///
     /// - Parameters:
@@ -257,17 +279,7 @@ public final class WindowRestorer {
         ZonesLog.info(Self.logCategory,
                       "Rescuing off-screen window '\(window.logName)' onto display \(screen.localizedName)")
 
-        // Move onto visibleFrame of first screen
-        let visible = screen.visibleFrame
-        let inset = Metrics.rescueInset
-
-        let targetAppKit = NSRect(
-            x: visible.minX + inset,
-            y: visible.maxY - min(window.bounds.height, visible.height) - inset,
-            width: min(window.bounds.width, visible.width - 2 * inset),
-            height: min(window.bounds.height, visible.height - 2 * inset)
-        )
-
+        let targetAppKit = Self.rescueFrame(for: window.bounds.size, in: screen.visibleFrame)
         let targetCG = CoordinateConverter.appKitToCG(targetAppKit)
         snapper.snap(window: window, to: targetCG)
         onWindowRescued?(window, targetCG)

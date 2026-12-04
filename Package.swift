@@ -39,7 +39,10 @@ let package = Package(
         ),
         .testTarget(
             name: "ZonesTests",
-            dependencies: ["ZonesCore"],
+            dependencies: [
+                "ZonesCore",
+                .product(name: "PinyridgeLicensing", package: "PinyridgeKit"),
+            ],
             path: "Tests/ZonesTests",
             resources: [
                 .copy("Features"),

@@ -147,18 +147,34 @@ public final class WindowMatcher {
     /// - Parameters:
     ///   - axWindow: one of the application's Accessibility windows.
     ///   - windowInfo: the window as the window server lists it.
-    /// - Returns: true when the IDs agree or, failing that, the title and
-    ///   position do.
+    /// - Returns: true when the IDs agree. Only when the element's ID cannot
+    ///   be read does the title and position decide.
     private func isMatch(_ axWindow: AXUIElement, for windowInfo: WindowInfo) -> Bool {
-        // Method 1: the private API's own answer, when it is available.
-        if PrivateWindowIDLookup.windowID(of: axWindow) == windowInfo.windowID {
-            return true
+        // Method 1: the private API's own answer, when it is available. A
+        // known ID settles it either way: two windows of one app can share a
+        // title and sit at the same origin, and the fallback would then pick
+        // whichever came first.
+        if let windowID = PrivateWindowIDLookup.windowID(of: axWindow) {
+            return windowID == windowInfo.windowID
         }
 
         // Method 2: Fallback — match by title and approximate position
         let window = AccessibilityElement(axWindow)
 
-        guard let title = window.title, title == windowInfo.windowTitle, let frame = window.frame else {
+        return Self.isMatch(title: window.title, frame: window.frame, for: windowInfo)
+    }
+
+    /// Whether a title and frame read from an Accessibility window fit the
+    /// window-server window wanted.
+    ///
+    /// - Parameters:
+    ///   - title: the Accessibility window's title, if it could be read.
+    ///   - frame: the Accessibility window's frame, if it could be read.
+    ///   - windowInfo: the window as the window server lists it.
+    /// - Returns: true when the titles are equal and the origins are within
+    ///   the match tolerance of each other.
+    static func isMatch(title: String?, frame: CGRect?, for windowInfo: WindowInfo) -> Bool {
+        guard let title, title == windowInfo.windowTitle, let frame else {
             return false
         }
 
