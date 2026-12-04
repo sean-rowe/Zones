@@ -48,4 +48,11 @@ final class WindowAdmissionTests: XCTestCase {
     func testZonesOwnNormalWindowReportsOwnershipNotLayer() {
         XCTAssertEqual(admit(layer: 0, pid: mine), .zonesOwn)
     }
+
+    func testAWindowWithNoOwningProcessIsHeldBackForThatReason() {
+        let verdict = WindowListProvider.admit(layer: 0, ownerPID: nil, myPID: mine, bounds: ordinary)
+
+        XCTAssertEqual(verdict, .noOwner)
+        XCTAssertEqual(verdict.reason, "rejected: no owning process reported")
+    }
 }

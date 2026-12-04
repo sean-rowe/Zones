@@ -1,10 +1,12 @@
 import AppKit
 
-/// Wires the subsystems together and owns the menu bar status item.
+/// Wires the subsystems together.
 ///
 /// Mirrors Tack's TackController: one place that knows what exists and in what
-/// order it starts. Subsystems are added here as the epics land — layout store,
-/// drag monitor, overlays, window snapper.
+/// order it starts. The menu bar icon belongs to `StatusItemController` and a
+/// drag's journey to a snapped window to `DragSnapCoordinator`; this class
+/// starts them, and handles permission, displays, the editor and the trial
+/// reminders.
 public final class ZonesController {
     private let permission: AccessibilityPermission
     private let settings: Settings
@@ -12,22 +14,54 @@ public final class ZonesController {
     private let displays: DisplayObserver
     private let dragMonitor: DragMonitor
     private let overlayManager: ZoneOverlayManager
-    private let snapper: WindowSnapper
     private let hotKeyManager: HotKeyManager
-    private let assignmentStore: ZoneAssignmentStore
     private let windowRestorer: WindowRestorer
     private let trialManager: TrialManager
-    private let licenseStore: LicenseStore
     public let updater: UpdaterService
     public let aboutWindowController: AboutWindowController
-    public private(set) var statusMenu: NSMenu = NSMenu()
+    let trialExpiredNotice = TrialExpiredNotice()
 
-    private var statusItem: NSStatusItem?
     private var permissionWindow: PermissionWindowController?
     private var onboarding: OnboardingWindowController?
     private var editor: ZoneEditor?
-    let trialExpiredNotice = TrialExpiredNotice()
 
+    private lazy var statusItemController = StatusItemController(actions: makeStatusItemActions())
+    private let dragSnapCoordinator: DragSnapCoordinator
+
+    /// Seam: tests record the states instead of posting notifications.
+    var trialReminderPoster: (LicenseState) -> Void = { state in
+        TrialReminder.deliverIfNeeded(state: state)
+    }
+
+    /// The status item's menu.
+    public var statusMenu: NSMenu { statusItemController.menu }
+
+    /// Test seam: stands in for the editor, which would otherwise open a real window.
+    var openEditorOverride: (() -> Void)? {
+        get { statusItemController.openEditorOverride }
+        set { statusItemController.openEditorOverride = newValue }
+    }
+
+    /// Test seam: stands in for the menu, which would otherwise drop down for real.
+    var showMenuOverride: (() -> Void)? {
+        get { statusItemController.showMenuOverride }
+        set { statusItemController.showMenuOverride = newValue }
+    }
+
+    /// - Parameters:
+    ///   - permission: Reports and watches Accessibility trust.
+    ///   - settings: The user's settings.
+    ///   - layouts: The saved layouts and which display uses which.
+    ///   - displays: Reports when the display arrangement has settled.
+    ///   - dragMonitor: Reports window drags.
+    ///   - overlayManager: Draws the zones.
+    ///   - snapper: Moves a window into a zone.
+    ///   - hotKeyManager: Handles the global shortcuts.
+    ///   - assignmentStore: Remembers which zone a window is in.
+    ///   - windowRestorer: Puts remembered windows back; made from the other parts when nil.
+    ///   - trialManager: Says whether snapping is allowed.
+    ///   - updater: Looks for new versions.
+    ///   - aboutWindowController: Shows the About window.
     public init(permission: AccessibilityPermission = .shared,
                 settings: Settings = .shared,
                 layouts: LayoutStore = .shared,
@@ -39,7 +73,6 @@ public final class ZonesController {
                 assignmentStore: ZoneAssignmentStore = .shared,
                 windowRestorer: WindowRestorer? = nil,
                 trialManager: TrialManager = .shared,
-                licenseStore: LicenseStore = .shared,
                 updater: UpdaterService = .shared,
                 aboutWindowController: AboutWindowController = AboutWindowController()) {
         self.permission = permission
@@ -48,21 +81,40 @@ public final class ZonesController {
         self.displays = displays
         self.dragMonitor = dragMonitor
         self.overlayManager = overlayManager
-        self.snapper = snapper
         self.hotKeyManager = hotKeyManager
-        self.assignmentStore = assignmentStore
         self.trialManager = trialManager
-        self.licenseStore = licenseStore
         self.updater = updater
         self.aboutWindowController = aboutWindowController
+
         self.windowRestorer = windowRestorer ?? WindowRestorer(
             assignmentStore: assignmentStore,
             settings: settings,
             layouts: layouts,
             snapper: snapper
         )
+
+        let dragParts = DragSnapCoordinator.Dependencies(
+            dragMonitor: dragMonitor,
+            overlayManager: overlayManager,
+            snapper: snapper,
+            assignmentStore: assignmentStore,
+            layouts: layouts,
+            trialManager: trialManager,
+            trialExpiredNotice: trialExpiredNotice
+        )
+
+        self.dragSnapCoordinator = DragSnapCoordinator(dependencies: dragParts) {
+            Self.assignedLayouts(in: layouts)
+        }
     }
 
+    /// A controller with its own drag, overlay, snapping and shortcut parts.
+    ///
+    /// - Parameters:
+    ///   - permission: Reports and watches Accessibility trust.
+    ///   - settings: The user's settings.
+    ///   - layouts: The saved layouts and which display uses which.
+    ///   - displays: Reports when the display arrangement has settled.
     public convenience init(permission: AccessibilityPermission = .shared,
                             settings: Settings = .shared,
                             layouts: LayoutStore = .shared,
@@ -78,17 +130,31 @@ public final class ZonesController {
                   assignmentStore: .shared)
     }
 
+    /// Puts the icon in the menu bar, starts watching permission, displays and
+    /// the trial, and shows onboarding on a first launch.
     public func start() {
         // Status item first and unconditionally.
-        installStatusItem()
+        statusItemController.install()
+        observeEnvironment()
+        checkTrialReminders()
 
-        // Observe permission trust changes.
+        let onboarding = OnboardingWindowController()
+        self.onboarding = onboarding
+
+        onboarding.presentIfNeeded { [weak self] in
+            self?.resolvePermission()
+        }
+    }
+
+    /// Subscribes to the changes this controller reacts to.
+    private func observeEnvironment() {
         permission.notificationCenter.addObserver(
             self,
             selector: #selector(accessibilityTrustDidChange),
             name: .accessibilityTrustDidChange,
             object: nil
         )
+
         permission.startMonitoring()
 
         displays.notificationCenter.addObserver(
@@ -103,33 +169,28 @@ public final class ZonesController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(checkTrialReminders),
             name: .NSCalendarDayChanged, object: nil)
+
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(checkTrialReminders),
             name: NSWorkspace.didWakeNotification, object: nil)
-        checkTrialReminders()
-
-        let onboarding = OnboardingWindowController()
-        self.onboarding = onboarding
-        onboarding.presentIfNeeded { [weak self] in
-            self?.resolvePermission()
-        }
     }
 
     /// Tell a trial user where the clock stands, once per milestone.
     @objc private func checkTrialReminders() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                return
+            }
+
             self.trialReminderPoster(self.trialManager.state)
         }
     }
 
-    /// Seam: tests record the states instead of posting notifications.
-    var trialReminderPoster: (LicenseState) -> Void = { state in
-        TrialReminder.deliverIfNeeded(state: state)
-    }
-
+    /// Starts window management, or asks for Accessibility access, once
+    /// onboarding is out of the way.
     private func resolvePermission() {
         DispatchQueue.main.async { [weak self] in self?.onboarding = nil }
+
         if permission.isTrusted {
             activateWindowManagement()
         } else {
@@ -138,302 +199,171 @@ public final class ZonesController {
         }
     }
 
-    // MARK: - Test seams
+    // MARK: - Status item
 
     /// The status item menu, built exactly as `start()` builds it.
+    ///
+    /// - Returns: The menu, freshly rebuilt.
     func menuForTesting() -> NSMenu {
         rebuildMenu()
+
         return statusMenu
     }
 
-    // MARK: - Status item
-
-    /// The ⊞ menu bar icon.
-    ///
-    /// As on PineOS, clicking it opens the zone editor; the menu (status,
-    /// updates, About, Quit) is on a right-click or Control-click, the way the
-    /// FancyZones tray icon on Windows keeps its menu on the secondary click.
-    /// The menu is attached only for that one click — a status item with a
-    /// permanent `menu` never sends its button action at all.
-    private func installStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = item.button {
-            let image = NSImage(systemSymbolName: "square.grid.2x2",
-                                accessibilityDescription: "Zones")
-            image?.isTemplate = true
-            button.image = image
-            button.toolTip = "Zones — click to edit zones, right-click for the menu"
-            button.target = self
-            button.action = #selector(statusItemClicked(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        }
-        item.autosaveName = "ZonesStatusItem"
-        item.isVisible = true
-        rebuildMenu()
-        statusItem = item
-        logStatusItemPlacement()
-    }
-
-    /// Records where the icon landed — the first thing to check when the icon
-    /// "isn't there". Occlusion is deliberately not logged: with several
-    /// displays the window AppKit hands back can be the copy on a display
-    /// whose menu bar is hidden, which reads as invisible while the icon is
-    /// showing on the active display.
-    private func logStatusItemPlacement() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let window = self?.statusItem?.button?.window else {
-                ZonesLog.error("Zones", "status item has no window")
-                return
-            }
-            ZonesLog.info("Zones", "status item at \(NSStringFromRect(window.frame))")
-        }
-    }
-
     /// Which click on the icon shows the menu rather than the editor.
+    ///
+    /// - Parameters:
+    ///   - type: The kind of mouse event that reached the icon.
+    ///   - modifiers: The modifier keys held during it.
+    /// - Returns: True for a right-click or a Control-click.
     static func statusClickOpensMenu(type: NSEvent.EventType?,
                                      modifiers: NSEvent.ModifierFlags) -> Bool {
-        type == .rightMouseUp || type == .rightMouseDown || modifiers.contains(.control)
+        StatusItemController.clickOpensMenu(type: type, modifiers: modifiers)
     }
 
-    @objc private func statusItemClicked(_ sender: Any?) {
-        let event = NSApp.currentEvent
-        handleStatusClick(type: event?.type, modifiers: event?.modifierFlags ?? [])
-    }
-
-    /// Routes one click on the icon. Split from the `@objc` action so tests can
-    /// drive it without a real mouse event.
+    /// Routes one click on the icon.
+    ///
+    /// - Parameters:
+    ///   - type: The kind of mouse event that reached the icon.
+    ///   - modifiers: The modifier keys held during it.
     func handleStatusClick(type: NSEvent.EventType?, modifiers: NSEvent.ModifierFlags) {
-        if Self.statusClickOpensMenu(type: type, modifiers: modifiers) {
-            (showMenuOverride ?? showStatusMenu)()
-        } else {
-            (openEditorOverride ?? openEditor)()
-        }
+        statusItemController.handleClick(type: type, modifiers: modifiers)
     }
 
-    /// Test seams: stand in for the editor and the menu, which would otherwise
-    /// open real windows.
-    var openEditorOverride: (() -> Void)?
-    var showMenuOverride: (() -> Void)?
-
-    private func showStatusMenu() {
-        guard let item = statusItem, let button = item.button else { return }
-        rebuildMenu()
-        item.menu = statusMenu
-        button.performClick(nil)
-        item.menu = nil
-    }
-
+    /// Rebuilds the status item's menu from the current state.
     public func rebuildMenu() {
-        statusMenu.removeAllItems()
-        let menu = makeMenu()
-        for item in menu.items {
-            menu.removeItem(item)
-            statusMenu.addItem(item)
-        }
+        statusItemController.rebuildMenu()
     }
 
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-        let status = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        status.tag = Self.statusMenuItemTag
-        menu.addItem(status)
-
-        if let trialLine = trialManager.menuLine {
-            let trialItem = NSMenuItem(title: trialLine, action: #selector(openCheckout), keyEquivalent: "")
-            trialItem.target = self
-            menu.addItem(trialItem)
-        }
-
-        menu.addItem(.separator())
-        // Shows the global shortcut; a status menu has no key window, so the
-        // equivalent is a label here and HotKeyManager does the work.
-        let edit = NSMenuItem(title: "Edit Layout…", action: #selector(openEditor),
-                              keyEquivalent: "`")
-        edit.keyEquivalentModifierMask = [.control, .option, .command]
-        edit.target = self
-        menu.addItem(edit)
-        menu.addItem(NSMenuItem(title: "Settings…", action: nil, keyEquivalent: ","))
-        menu.addItem(.separator())
-
-        let updateItem = NSMenuItem(title: "Check for Updates…",
-                                    action: #selector(checkForUpdates),
-                                    keyEquivalent: "")
-        updateItem.target = self
-        menu.addItem(updateItem)
-
-        let aboutItem = NSMenuItem(title: "About Zones",
-                                   action: #selector(showAbout),
-                                   keyEquivalent: "")
-        aboutItem.target = self
-        menu.addItem(aboutItem)
-
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Zones",
-                                action: #selector(NSApplication.terminate(_:)),
-                                keyEquivalent: "q"))
-        return menu
-    }
-
+    /// Asks the updater to look for a new version.
     @objc public func checkForUpdates() {
         updater.checkForUpdates()
     }
 
+    /// Shows the About window.
     @objc public func showAbout() {
         aboutWindowController.show()
     }
 
-    @objc private func openCheckout() {
-        if let url = ZonesStoreConfig.checkoutURL {
-            NSWorkspace.shared.open(url)
-        }
+    /// What the status item's clicks and menu items do.
+    ///
+    /// - Returns: The actions, each holding this controller weakly.
+    private func makeStatusItemActions() -> StatusItemController.Actions {
+        StatusItemController.Actions(
+            statusTitle: { [weak self] in self?.statusTitle ?? "" },
+            trialLine: { [weak self] in self?.trialManager.menuLine },
+            openEditor: { [weak self] in self?.openEditor() },
+            openCheckout: { Self.openCheckout() },
+            checkForUpdates: { [weak self] in self?.checkForUpdates() },
+            showAbout: { [weak self] in self?.showAbout() }
+        )
     }
 
-    static let statusMenuItemTag = 1001
+    /// Opens the page where Zones is bought.
+    private static func openCheckout() {
+        guard let url = ZonesStoreConfig.checkoutURL else {
+            return
+        }
 
+        NSWorkspace.shared.open(url)
+    }
+
+    /// The menu's first line: whether Zones is working.
     private var statusTitle: String {
         permission.isTrusted ? "Zones is active" : "Accessibility access needed"
     }
 
-    private func refreshStatusMenuItem() {
-        guard let item = statusItem?.menu?.item(withTag: Self.statusMenuItemTag) else { return }
-        item.title = statusTitle
-    }
-
     // MARK: - Permission
 
+    /// Shows the window that asks for Accessibility access.
     private func showPermissionWindow() {
         let controller = PermissionWindowController(permission: permission)
         permissionWindow = controller
         controller.present()
     }
 
+    /// Starts or suspends window management when Accessibility trust changes.
     @objc private func accessibilityTrustDidChange() {
-        refreshStatusMenuItem()
+        statusItemController.refreshStatusLine()
+
         guard permission.isTrusted else {
-            ZonesLog.info("Zones", "accessibility revoked; window management suspended")
-            dragMonitor.stop()
-            overlayManager.hide()
-            hotKeyManager.stop()
-            windowRestorer.stop()
+            suspendWindowManagement()
+
             return
         }
+
         permissionWindow?.window?.close()
         permissionWindow = nil
         activateWindowManagement()
     }
 
+    /// Stops everything that needs Accessibility access.
+    private func suspendWindowManagement() {
+        ZonesLog.info("Zones", "accessibility revoked; window management suspended")
+        dragMonitor.stop()
+        overlayManager.hide()
+        hotKeyManager.stop()
+        windowRestorer.stop()
+    }
+
+    /// Starts everything that needs Accessibility access.
     private func activateWindowManagement() {
-        refreshStatusMenuItem()
+        statusItemController.refreshStatusLine()
 
         if layouts.installBuiltInsIfEmpty() {
             ZonesLog.info("Zones", "installed \(layouts.layouts.count) built-in layouts")
         }
+
         assignDefaultLayoutsToUnassignedDisplays()
-
         displays.start()
-
-        setupDragHandling()
+        dragSnapCoordinator.attach()
         dragMonitor.start()
-
-        hotKeyManager.layoutProvider = { [weak self] identity in
-            self?.layouts.assignedLayout(for: identity)
-        }
-        hotKeyManager.onOpenEditor = { [weak self] in
-            self?.openEditor()
-        }
-        hotKeyManager.start()
-
+        startHotKeys()
         windowRestorer.start()
-
         ZonesLog.info("Zones", "accessibility granted; window management active")
+
         if !trialManager.canSnap {
             // Otherwise the only symptom is drags that do nothing.
             ZonesLog.info("Zones", "trial expired and no license; drag snapping is off")
         }
     }
 
-    private func setupDragHandling() {
-        dragMonitor.onDragStarted = { [weak self] _, _ in
-            self?.trialExpiredNotice.dragBegan()
-            guard let self = self, self.trialManager.canSnap else { return }
-            let assigned = self.currentAssignedLayouts()
-            self.overlayManager.show(layouts: assigned)
+    /// Points the global shortcuts at the layouts and the editor, and starts them.
+    private func startHotKeys() {
+        hotKeyManager.layoutProvider = { [weak self] identity in
+            self?.layouts.assignedLayout(for: identity)
         }
 
-        dragMonitor.onDragMoved = { [weak self] location, _, isActivated, isSpanHeld in
-            guard let self = self else { return }
-            guard self.trialManager.canSnap else {
-                self.overlayManager.hide()
-                self.trialExpiredNotice.dragBlocked(isActivated: isActivated, at: location)
-                return
-            }
-            if isActivated {
-                if self.overlayManager.overlayWindows.isEmpty {
-                    let assigned = self.currentAssignedLayouts()
-                    self.overlayManager.show(layouts: assigned)
-                }
-                self.overlayManager.updateHighlight(at: location, isSpanHeld: isSpanHeld)
-            } else {
-                self.overlayManager.hide()
-            }
+        hotKeyManager.onOpenEditor = { [weak self] in
+            self?.openEditor()
         }
 
-        dragMonitor.onDragEnded = { [weak self] window, location, shouldSnap, _ in
-            guard let self = self else { return }
-            guard self.trialManager.canSnap else {
-                self.overlayManager.hide()
-                return
-            }
-            if shouldSnap, let hit = self.overlayManager.lastHitResult {
-                self.snapper.snap(window: window, to: hit.boundingCGFrame)
-                let pointer = CoordinateConverter.cgToAppKit(location)
-                if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) {
-                    let identity = DisplayIdentity.forScreen(screen)
-                    if let layout = self.layouts.assignedLayout(for: identity) {
-                        self.assignmentStore.assign(
-                            window: window,
-                            display: identity,
-                            layoutID: layout.id,
-                            zoneIndex: hit.primaryIndex ?? 0,
-                            zoneIndices: Array(hit.zoneIndices),
-                            snappedRect: hit.boundingCGFrame
-                        )
-                    }
-                }
-            } else if !shouldSnap {
-                self.assignmentStore.removeAssignment(for: window)
-            }
-            self.overlayManager.hide()
-        }
-
-        dragMonitor.onDragCancelled = { [weak self] in
-            self?.overlayManager.hide()
-        }
-
-        // No drag is under way at a press, so no overlay should be up unless a
-        // flash is showing. Clearing it here means a stuck overlay goes at the
-        // next click, whatever left it there.
-        dragMonitor.onPress = { [weak self] in
-            guard let self, !self.overlayManager.isFlashing else { return }
-            self.overlayManager.hide()
-        }
+        hotKeyManager.start()
     }
 
-    private func currentAssignedLayouts() -> [DisplayIdentity: ZoneLayout] {
-        var map: [DisplayIdentity: ZoneLayout] = [:]
+    // MARK: - Layouts and displays
+
+    /// The layout in use on each attached display.
+    ///
+    /// - Parameter layouts: The store that knows which display uses which layout.
+    /// - Returns: The layouts, keyed by display; a display with none is left out.
+    static func assignedLayouts(in layouts: LayoutStore) -> [DisplayIdentity: ZoneLayout] {
+        var assigned: [DisplayIdentity: ZoneLayout] = [:]
+
         for (identity, _) in DisplayObserver.currentDisplays() {
-            if let layout = layouts.assignedLayout(for: identity) {
-                map[identity] = layout
-            }
+            assigned[identity] = layouts.assignedLayout(for: identity)
         }
-        return map
+
+        return assigned
     }
 
     /// Give every display a layout, so a newly attached monitor is usable
     /// immediately rather than having no zones until the user opens the editor.
     private func assignDefaultLayoutsToUnassignedDisplays() {
-        guard let fallback = layouts.layouts.first else { return }
+        guard let fallback = layouts.layouts.first else {
+            return
+        }
+
         for (identity, _) in DisplayObserver.currentDisplays()
         where layouts.assignedLayout(for: identity) == nil {
             layouts.assign(layoutID: fallback.id, to: identity)
@@ -441,22 +371,34 @@ public final class ZonesController {
         }
     }
 
-    @objc private func openEditor() {
+    /// Briefly shows the zones on every display, if the user wants that.
+    private func flashZonesIfEnabled() {
+        guard settings.current.flashZonesOnLayoutSwitch else {
+            return
+        }
+
+        overlayManager.flashZones(layouts: Self.assignedLayouts(in: layouts))
+    }
+
+    /// Opens the zone editor on the display under the pointer.
+    private func openEditor() {
         if editor == nil {
             let editor = ZoneEditor(store: layouts, settings: settings)
+
             editor.onApply = { [weak self] _, _ in
-                guard let self, self.settings.current.flashZonesOnLayoutSwitch else { return }
-                self.overlayManager.flashZones(layouts: self.currentAssignedLayouts())
+                self?.flashZonesIfEnabled()
             }
+
             self.editor = editor
         }
+
         editor?.present()
     }
 
+    /// Gives a new display a layout and shows the zones once the display
+    /// arrangement has stopped changing.
     @objc private func displayConfigurationDidSettle() {
         assignDefaultLayoutsToUnassignedDisplays()
-        if settings.current.flashZonesOnLayoutSwitch {
-            overlayManager.flashZones(layouts: currentAssignedLayouts())
-        }
+        flashZonesIfEnabled()
     }
 }

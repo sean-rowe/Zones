@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 public extension Notification.Name {
     /// Posted to suspend the hot key tap while a shortcut is being recorded.
@@ -6,47 +7,107 @@ public extension Notification.Name {
 }
 
 /// A clickable field that records a keyboard shortcut (key combo) and warns on shadowed chords.
-public class ShortcutRecorderView: NSView {
-    public var keyCombo: KeyCombo = .empty {
-        didSet { needsDisplay = true }
+public final class ShortcutRecorderView: NSView {
+    /// The `userInfo` key of `hotKeyInterceptionChanged` whose Bool says
+    /// whether the hot key tap should stand down.
+    public static let suspendedUserInfoKey = "suspended"
+
+    /// Sizes and colours of the field.
+    private enum Metrics {
+        static let fieldSize = NSSize(width: 140, height: 24)
+        static let cornerRadius: CGFloat = 4
+        /// Half a point, so the one-point border lands on whole pixels.
+        static let borderInset: CGFloat = 0.5
+        static let fontSize: CGFloat = 12
+        static let recordingTintOpacity: CGFloat = 0.15
+        /// Halves the spare room to centre the label.
+        static let centringDivisor: CGFloat = 2
     }
+
+    /// What the field shows while it is waiting for a chord.
+    private static let recordingPrompt = "Type shortcut..."
+
+    /// Cancels recording and keeps the current shortcut.
+    private static let cancelKeyCode = UInt16(kVK_Escape)
+
+    /// Clears the shortcut.
+    private static let clearKeyCode = UInt16(kVK_Delete)
+
+    /// The shortcut the field shows.
+    public var keyCombo: KeyCombo = .empty {
+        didSet {
+            needsDisplay = true
+        }
+    }
+
+    /// Called with the new shortcut when the user records or clears one.
     public var onKeyComboChanged: ((KeyCombo) -> Void)?
+
+    /// Called with a warning sentence when the recorded chord is one other
+    /// applications commonly own.
     public var onShadowingWarning: ((String) -> Void)?
 
     private var isRecording = false
     private var localMonitor: Any?
     private var windowObserver: NSObjectProtocol?
 
-    public override var intrinsicContentSize: NSSize { NSSize(width: 140, height: 24) }
-    public override var acceptsFirstResponder: Bool { true }
+    /// The field's fixed size.
+    public override var intrinsicContentSize: NSSize {
+        Metrics.fieldSize
+    }
 
+    /// The field takes focus so that losing it can end a recording.
+    public override var acceptsFirstResponder: Bool {
+        true
+    }
+
+    /// A recorder showing no shortcut.
+    ///
+    /// - Parameter frame: The field's frame in its superview.
     public override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = Metrics.cornerRadius
     }
 
-    public required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    /// The recorder is only ever built in code, so decoding one yields nothing.
+    ///
+    /// - Parameter coder: The archive, which is not read.
+    public required init?(coder: NSCoder) {
+        return nil
+    }
 
+    /// Draw the field: tinted while recording, with the prompt or the
+    /// current shortcut centred in it.
+    ///
+    /// - Parameter dirtyRect: The area needing redraw; the whole field is drawn.
     public override func draw(_ dirtyRect: NSRect) {
-        let bg: NSColor = isRecording ? .controlAccentColor.withAlphaComponent(0.15) : .controlBackgroundColor
-        bg.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        let background: NSColor = isRecording
+            ? .controlAccentColor.withAlphaComponent(Metrics.recordingTintOpacity)
+            : .controlBackgroundColor
+        background.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: Metrics.cornerRadius, yRadius: Metrics.cornerRadius).fill()
 
         NSColor.separatorColor.setStroke()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).stroke()
+        let border = bounds.insetBy(dx: Metrics.borderInset, dy: Metrics.borderInset)
+        NSBezierPath(roundedRect: border, xRadius: Metrics.cornerRadius, yRadius: Metrics.cornerRadius).stroke()
 
-        let text = isRecording ? "Type shortcut..." : keyCombo.displayString
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12),
+        let label = (isRecording ? Self.recordingPrompt : keyCombo.displayString) as NSString
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: Metrics.fontSize),
             .foregroundColor: isRecording ? NSColor.controlAccentColor : NSColor.labelColor,
         ]
-        let str = text as NSString
-        let size = str.size(withAttributes: attrs)
-        let point = NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)
-        str.draw(at: point, withAttributes: attrs)
+
+        let labelSize = label.size(withAttributes: attributes)
+        let origin = NSPoint(x: (bounds.width - labelSize.width) / Metrics.centringDivisor,
+                             y: (bounds.height - labelSize.height) / Metrics.centringDivisor)
+        label.draw(at: origin, withAttributes: attributes)
     }
 
+    /// A click starts recording, and a second click abandons it.
+    ///
+    /// - Parameter event: The click.
     public override func mouseDown(with event: NSEvent) {
         if isRecording {
             stopRecording()
@@ -55,17 +116,22 @@ public class ShortcutRecorderView: NSView {
         }
     }
 
+    /// Begin waiting for a chord: take focus, stand the hot key tap down so
+    /// the chord reaches this field, and watch key presses until one is
+    /// recorded or the window loses key.
     public func startRecording() {
-        guard !isRecording else { return }
+        guard !isRecording else {
+            return
+        }
+
         isRecording = true
         needsDisplay = true
         window?.makeFirstResponder(self)
 
-        setHotKeyInterception(suspended: true)
+        postHotKeyInterception(suspended: true, sender: self)
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleKeyDown(event)
-            return nil
+            self?.consumeKeyDown(event)
         }
 
         windowObserver = NotificationCenter.default.addObserver(
@@ -75,63 +141,126 @@ public class ShortcutRecorderView: NSView {
         }
     }
 
+    /// Stop waiting for a chord and hand key presses back to the hot key tap.
     public func stopRecording() {
-        guard isRecording else { return }
+        guard isRecording else {
+            return
+        }
+
         isRecording = false
         needsDisplay = true
-        if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
-        if let o = windowObserver { NotificationCenter.default.removeObserver(o); windowObserver = nil }
-        setHotKeyInterception(suspended: false)
+        removeObservers()
+        postHotKeyInterception(suspended: false, sender: self)
     }
 
-    private func setHotKeyInterception(suspended: Bool) {
-        NotificationCenter.default.post(
-            name: .hotKeyInterceptionChanged,
-            object: self,
-            userInfo: ["suspended": suspended]
-        )
-    }
-
+    /// Losing focus ends a recording, so the hot key tap is never left
+    /// suspended by a field nobody is looking at.
+    ///
+    /// - Returns: What AppKit decides about giving up focus.
     public override func resignFirstResponder() -> Bool {
         stopRecording()
+
         return super.resignFirstResponder()
     }
 
+    /// Leaving a window ends a recording, for the same reason losing focus does.
+    ///
+    /// - Parameter newWindow: The window the field is moving to, if any.
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         stopRecording()
     }
 
+    /// Act on a key press made while recording.
+    ///
+    /// Escape cancels, Delete clears the shortcut, a key with no modifier is
+    /// ignored (a bare key would swallow ordinary typing system-wide), and
+    /// anything else becomes the new shortcut.
+    ///
+    /// - Parameter event: The key press.
     public func handleKeyDown(_ event: NSEvent) {
-        if event.keyCode == 53 { // Escape
+        if event.keyCode == Self.cancelKeyCode {
             stopRecording()
+
             return
         }
 
-        if event.keyCode == 51 { // Delete/Backspace — clear
-            keyCombo = .empty
-            onKeyComboChanged?(.empty)
-            stopRecording()
+        if event.keyCode == Self.clearKeyCode {
+            record(.empty)
+
             return
         }
 
-        let modMask: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-        let mods = event.modifierFlags.intersection(modMask)
-        guard !mods.isEmpty else { return }
+        let modifiers = event.modifierFlags.intersection(KeyCombo.chordModifiers)
 
-        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: mods.rawValue)
+        guard !modifiers.isEmpty else {
+            return
+        }
+
+        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: modifiers.rawValue)
+
         if let warning = KeyCombo.shadowingWarning(for: combo) {
             onShadowingWarning?(warning)
         }
 
+        record(combo)
+    }
+
+    /// Take a key press for the recorder and keep it from the rest of the app.
+    ///
+    /// - Parameter event: The key press the local monitor saw.
+    /// - Returns: Always nil, which tells AppKit the event has been consumed;
+    ///   otherwise the chord being recorded would also fire as a menu shortcut.
+    private func consumeKeyDown(_ event: NSEvent) -> NSEvent? {
+        handleKeyDown(event)
+
+        return nil
+    }
+
+    /// Adopt a shortcut, tell the owner, and end the recording.
+    ///
+    /// - Parameter combo: The new shortcut, or `.empty` to clear it.
+    private func record(_ combo: KeyCombo) {
         keyCombo = combo
         onKeyComboChanged?(combo)
         stopRecording()
     }
 
+    /// Remove the key monitor and the window observer, if they are installed.
+    private func removeObservers() {
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+        }
+
+        if let windowObserver {
+            NotificationCenter.default.removeObserver(windowObserver)
+        }
+
+        localMonitor = nil
+        windowObserver = nil
+    }
+
+    /// Tell the hot key tap to stand down or resume.
+    ///
+    /// - Parameters:
+    ///   - suspended: Whether the tap should stop intercepting keys.
+    ///   - sender: The notification's object; nil when posting from `deinit`.
+    private func postHotKeyInterception(suspended: Bool, sender: ShortcutRecorderView?) {
+        NotificationCenter.default.post(
+            name: .hotKeyInterceptionChanged,
+            object: sender,
+            userInfo: [Self.suspendedUserInfoKey: suspended]
+        )
+    }
+
     deinit {
-        if let m = localMonitor { NSEvent.removeMonitor(m) }
-        if let o = windowObserver { NotificationCenter.default.removeObserver(o) }
-        if isRecording { setHotKeyInterception(suspended: false) }
+        removeObservers()
+
+        if isRecording {
+            // No sender here: a notification holding `self` would retain an
+            // object that is already being torn down, and anything that kept
+            // the notification past this call would be left with a dead view.
+            postHotKeyInterception(suspended: false, sender: nil)
+        }
     }
 }

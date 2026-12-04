@@ -119,9 +119,6 @@ final class MultiDisplaySteps {
         }
 
         registry.when("I snap a window into a zone on either") { _ in
-            let screen1080 = NSRect(x: 0, y: 0, width: 1920, height: 1080)
-            let screen4K = NSRect(x: 1920, y: 0, width: 3840, height: 2160)
-
             let zone1080 = NSRect(x: 0, y: 540, width: 960, height: 540)
             let zone4K = NSRect(x: 1920, y: 1080, width: 1920, height: 1080)
 

@@ -1,214 +1,290 @@
 import AppKit
 
-/// The editor's drawing surface and toolbar. Everything here follows
-/// PineOS's `zone_editor.c`: the same dim, colours, labels, help line and
-/// mouse rules.
+/// The editor's input surface: it owns the layout being edited and turns
+/// mouse and key events into edits. Everything here follows PineOS's
+/// `zone_editor.c`: the same mouse and key rules.
+///
+/// Drawing is `ZoneEditorRenderer`'s and the controls are
+/// `ZoneEditorToolbar`'s; the canvas hosts both.
 final class ZoneEditorCanvas: NSView {
 
     /// Border hit radius, in points.
     static let grabRadius: CGFloat = 10
-    /// Gap range and step, as PineOS's spin button.
+
+    /// Gap range, as PineOS's spin button.
     static let gapRange: ClosedRange<Double> = 0...64
-    static let gapStep: Double = 2
 
-    static let helpText = "Click to split vertically  |  Shift+click for horizontal  |  "
-        + "Drag borders to resize  |  Right-click to merge  |  Enter to apply  |  Escape to cancel"
+    /// Space between the toolbar and the top of the editor.
+    private static let toolbarTopMargin: CGFloat = 12
 
-    private(set) var tree: SplitTree { didSet { needsDisplay = true } }
-    private(set) var gap: Double { didSet { gapField.stringValue = "\(Int(gap))"; needsDisplay = true } }
+    /// The name of the throwaway layout built to resolve the zones being
+    /// drawn. Never saved or shown.
+    private static let previewLayoutName = "Editing"
+
+    /// Hardware key codes the editor responds to.
+    private enum KeyCode {
+        static let escape: UInt16 = 53
+        static let returnKey: UInt16 = 36
+        static let keypadEnter: UInt16 = 76
+    }
+
+    /// The layout being edited.
+    private(set) var tree: SplitTree {
+        didSet {
+            needsDisplay = true
+        }
+    }
+
+    /// The gap between zones, in points. Edited here and saved on Apply.
+    private(set) var gap: Double {
+        didSet {
+            toolbar.showGap(gap)
+            needsDisplay = true
+        }
+    }
+
+    /// The margin around the outside of the zones, in points. Shown but not
+    /// editable here.
     let outerPadding: Double
 
+    /// Called when Return or the Apply button asks for the edit to be saved.
     var onApply: (() -> Void)?
+
+    /// Called when Escape or the Cancel button asks for the edit to be dropped.
     var onCancel: (() -> Void)?
 
+    /// The divider the mouse currently holds, between mouse-down and mouse-up.
     private var draggedDivider: SplitTree.Hit?
-    private(set) var toolbar: NSView!
-    private let gapField = NSTextField()
 
+    /// The controls along the top.
+    let toolbar = ZoneEditorToolbar()
+
+    /// Create a canvas showing a layout.
+    ///
+    /// - Parameters:
+    ///   - frame: The canvas's frame; the editor makes it the display's work area.
+    ///   - tree: The layout to start editing from.
+    ///   - gap: The gap between zones, in points.
+    ///   - outerPadding: The margin around the outside of the zones, in points.
     init(frame: CGRect, tree: SplitTree, gap: Double, outerPadding: Double) {
         self.tree = tree
         self.gap = gap
         self.outerPadding = outerPadding
         super.init(frame: frame)
-        toolbar = makeToolbar()
+        toolbar.delegate = self
         addSubview(toolbar)
-        gapField.stringValue = "\(Int(gap))"
+        toolbar.showGap(gap)
     }
 
+    /// The canvas is only ever built in code, so decoding one always fails.
+    ///
+    /// - Parameter coder: Unused.
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+    required init?(coder: NSCoder) {
+        return nil
+    }
 
+    /// Keys must reach the canvas for Return, Escape and the preset digits.
     override var acceptsFirstResponder: Bool { true }
+
+    /// Take the click that also activates the window, so the first click on
+    /// the overlay edits instead of only bringing it forward.
+    ///
+    /// - Parameter event: The activating click.
+    /// - Returns: Always `true`.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// Keep the toolbar centred along the top.
     override func layout() {
         super.layout()
         let size = toolbar.fittingSize
+
         toolbar.frame = CGRect(x: (bounds.width - size.width) / 2,
-                               y: bounds.height - 12 - size.height,
+                               y: bounds.height - Self.toolbarTopMargin - size.height,
                                width: size.width, height: size.height)
     }
 
     // MARK: Geometry
 
     /// View point → normalized, top-left origin.
-    func normalized(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: p.x / max(bounds.width, 1), y: 1 - p.y / max(bounds.height, 1))
+    ///
+    /// - Parameter point: A point in the view's own coordinates.
+    /// - Returns: The same point in the unit square, Y running down.
+    func normalized(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x / max(bounds.width, 1), y: 1 - point.y / max(bounds.height, 1))
     }
 
     /// The rects windows will actually snap to, in view coordinates.
+    ///
+    /// - Returns: One rect per zone, in reading order, with gap and padding applied.
     func resolvedZoneRects() -> [CGRect] {
         let zones = tree.zoneRects().enumerated().map { Zone(index: $0.offset, rect: $0.element) }
-        let layout = ZoneLayout(name: "Editing", zones: zones)
+        let layout = ZoneLayout(name: Self.previewLayoutName, zones: zones)
+
         return ZoneResolver.resolveAll(layout, in: bounds,
                                        spacing: ZoneSpacing(outerPadding: outerPadding, gap: gap))
     }
 
-    // MARK: Drawing
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.clear.set()
-        bounds.fill(using: .copy)
-        NSColor(white: 0, alpha: 0.45).set()
-        bounds.fill(using: .sourceOver)
-
-        let rects = resolvedZoneRects()
-        let total = rects.count
-        for (i, rect) in rects.enumerated() {
-            let hue = total > 1 ? Double(i) / Double(total - 1) : 0.5
-            NSColor(srgbRed: 0.15 + 0.5 * hue, green: 0.35 + 0.3 * (1 - hue),
-                    blue: 0.75 - 0.3 * hue, alpha: 0.35).setFill()
-            rect.fill(using: .sourceOver)
-            let outline = NSBezierPath(rect: rect)
-            outline.lineWidth = 2
-            NSColor(srgbRed: 0.3 + 0.6 * hue, green: 0.5 + 0.3 * (1 - hue),
-                    blue: 0.9 - 0.4 * hue, alpha: 0.85).setStroke()
-            outline.stroke()
-
-            let number = NSAttributedString(string: "\(i + 1)", attributes: [
-                .font: NSFont.systemFont(ofSize: 48),
-                .foregroundColor: NSColor(white: 1, alpha: 0.7),
-            ])
-            let ns = number.size()
-            number.draw(at: CGPoint(x: rect.midX - ns.width / 2, y: rect.midY))
-
-            let dims = NSAttributedString(
-                string: "\(Int(rect.width.rounded()))pt × \(Int(rect.height.rounded()))pt",
-                attributes: [.font: NSFont.systemFont(ofSize: 16),
-                             .foregroundColor: NSColor(white: 1, alpha: 0.5)])
-            let ds = dims.size()
-            dims.draw(at: CGPoint(x: rect.midX - ds.width / 2, y: rect.midY - 12 - ds.height))
-        }
-
-        drawDividers(tree, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-
-        let help = NSAttributedString(string: Self.helpText, attributes: [
-            .font: NSFont.systemFont(ofSize: 14),
-            .foregroundColor: NSColor(white: 1, alpha: 0.5),
-        ])
-        let hs = help.size()
-        help.draw(at: CGPoint(x: (bounds.width - hs.width) / 2, y: 12))
-    }
-
-    /// White lines on every divider, 4pt short of each end.
-    private func drawDividers(_ node: SplitTree, in r: CGRect) {
-        guard case let .split(vertical, ratio, first, second) = node else { return }
-        let inset: CGFloat = 4
-        let w = bounds.width, h = bounds.height
-        let path = NSBezierPath()
-        path.lineWidth = 3
-        if vertical {
-            let x = (r.minX + r.width * ratio) * w
-            path.move(to: CGPoint(x: x, y: h - r.minY * h - inset))
-            path.line(to: CGPoint(x: x, y: h - r.maxY * h + inset))
-        } else {
-            let y = h - (r.minY + r.height * ratio) * h
-            path.move(to: CGPoint(x: r.minX * w + inset, y: y))
-            path.line(to: CGPoint(x: r.maxX * w - inset, y: y))
-        }
-        NSColor(white: 1, alpha: 0.6).setStroke()
-        path.stroke()
-        let (a, b) = SplitTree.divide(r, vertical: vertical, ratio: ratio)
-        drawDividers(first, in: a)
-        drawDividers(second, in: b)
-    }
-
-    // MARK: Mouse
-
+    /// The grab radius as a fraction of the view, per axis, because the
+    /// tree hit-tests in normalized space.
     private var grab: CGSize {
         CGSize(width: Self.grabRadius / max(bounds.width, 1),
                height: Self.grabRadius / max(bounds.height, 1))
     }
 
+    /// Where an event happened, normalized.
+    ///
+    /// - Parameter event: A mouse event delivered to this view's window.
+    /// - Returns: The event's location in the unit square, Y running down.
+    private func normalizedLocation(of event: NSEvent) -> CGPoint {
+        normalized(convert(event.locationInWindow, from: nil))
+    }
+
+    // MARK: Drawing
+
+    /// Draw the editor.
+    ///
+    /// - Parameter dirtyRect: Ignored; the whole editor is redrawn, because
+    ///   any edit can move every zone.
+    override func draw(_ dirtyRect: NSRect) {
+        ZoneEditorRenderer(bounds: bounds).draw(tree: tree, zoneRects: resolvedZoneRects())
+    }
+
+    // MARK: Mouse
+
+    /// Click splits or grabs; Control-click merges, for mice without a
+    /// right button.
+    ///
+    /// - Parameter event: The mouse-down.
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        let p = normalized(convert(event.locationInWindow, from: nil))
+        let point = normalizedLocation(of: event)
+
         if event.modifierFlags.contains(.control) {
-            merge(at: p)
+            merge(at: point)
         } else {
-            press(at: p, shift: event.modifierFlags.contains(.shift))
+            press(at: point, shift: event.modifierFlags.contains(.shift))
         }
     }
 
+    /// Right-click merges the zone under the pointer.
+    ///
+    /// - Parameter event: The right mouse-down.
     override func rightMouseDown(with event: NSEvent) {
-        merge(at: normalized(convert(event.locationInWindow, from: nil)))
+        merge(at: normalizedLocation(of: event))
     }
 
+    /// Move the held divider with the pointer.
+    ///
+    /// - Parameter event: The drag.
     override func mouseDragged(with event: NSEvent) {
-        drag(to: normalized(convert(event.locationInWindow, from: nil)))
+        drag(to: normalizedLocation(of: event))
     }
 
+    /// Let go of the held divider.
+    ///
+    /// - Parameter event: The mouse-up.
     override func mouseUp(with event: NSEvent) {
         draggedDivider = nil
     }
 
     /// Grab a divider, or split the zone under the point and grab the new
     /// divider so it can be placed in the same motion.
-    func press(at p: CGPoint, shift: Bool) {
-        if let hit = tree.divider(at: p, grab: grab) {
+    ///
+    /// - Parameters:
+    ///   - point: Where the press landed, normalized.
+    ///   - shift: Whether Shift was held, which splits top|bottom instead of left|right.
+    func press(at point: CGPoint, shift: Bool) {
+        if let hit = tree.divider(at: point, grab: grab) {
             draggedDivider = hit
+
             return
         }
-        if let (newTree, hit) = tree.splitting(at: p, vertical: !shift) {
+
+        if let (newTree, hit) = tree.splitting(at: point, vertical: !shift) {
             tree = newTree
             draggedDivider = hit
         }
     }
 
-    func drag(to p: CGPoint) {
+    /// Move the held divider, if there is one.
+    ///
+    /// - Parameter point: Where the pointer is now, normalized.
+    func drag(to point: CGPoint) {
         guard let draggedDivider else { return }
-        tree = tree.dragging(draggedDivider, to: p)
+
+        tree = tree.dragging(draggedDivider, to: point)
     }
 
-    func merge(at p: CGPoint) {
+    /// Merge the zone under a point into its neighbour.
+    ///
+    /// - Parameter point: Where the click landed, normalized.
+    func merge(at point: CGPoint) {
         draggedDivider = nil
-        if let merged = tree.merging(at: p) { tree = merged }
+
+        if let merged = tree.merging(at: point) {
+            tree = merged
+        }
     }
 
+    /// Track the pointer over the whole view, so the cursor can show what a
+    /// click would do before the button goes down.
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
+
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+
         addTrackingArea(NSTrackingArea(rect: .zero,
                                        options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate],
                                        owner: self))
     }
 
-    override func mouseMoved(with event: NSEvent) { updateCursor(event) }
-    override func cursorUpdate(with event: NSEvent) { updateCursor(event) }
+    /// Refresh the cursor as the pointer moves.
+    ///
+    /// - Parameter event: The move.
+    override func mouseMoved(with event: NSEvent) {
+        updateCursor(event)
+    }
 
+    /// Refresh the cursor when AppKit asks for it.
+    ///
+    /// - Parameter event: The cursor-update event.
+    override func cursorUpdate(with event: NSEvent) {
+        updateCursor(event)
+    }
+
+    /// Show what a click here would do: an arrow over the toolbar, a resize
+    /// cursor over a divider, a crosshair where it would split.
+    ///
+    /// - Parameter event: The event carrying the pointer's location.
     private func updateCursor(_ event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        if toolbar.frame.contains(local) { NSCursor.arrow.set(); return }
-        if let hit = tree.divider(at: normalized(local), grab: grab),
-           case let .split(vertical, _, _, _)? = tree.node(at: hit.path) {
-            (vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
-        } else {
-            NSCursor.crosshair.set()
+
+        guard !toolbar.frame.contains(local) else {
+            NSCursor.arrow.set()
+
+            return
         }
+
+        guard let hit = tree.divider(at: normalized(local), grab: grab),
+              case let .split(vertical, _, _, _)? = tree.node(at: hit.path) else {
+            NSCursor.crosshair.set()
+
+            return
+        }
+
+        let cursor = vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown
+        cursor.set()
     }
 
     // MARK: Keyboard
 
+    /// Route a key press to the editor's own keys, and anything else up the
+    /// responder chain.
+    ///
+    /// - Parameter event: The key-down.
     override func keyDown(with event: NSEvent) {
         if !handleKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers ?? "") {
             super.keyDown(with: event)
@@ -216,183 +292,103 @@ final class ZoneEditorCanvas: NSView {
     }
 
     /// Escape cancels, Return applies, 1–4 load a preset.
+    ///
+    /// - Parameters:
+    ///   - keyCode: The hardware key code.
+    ///   - characters: The characters the key produces without modifiers.
+    /// - Returns: `true` when the key was one of the editor's own.
     @discardableResult
     func handleKey(keyCode: UInt16, characters: String) -> Bool {
         switch keyCode {
-        case 53: onCancel?(); return true
-        case 36, 76: onApply?(); return true
-        default: break
+        case KeyCode.escape:
+            onCancel?()
+
+            return true
+        case KeyCode.returnKey, KeyCode.keypadEnter:
+            onApply?()
+
+            return true
+        default:
+            break
         }
+
+        // Presets are numbered from 1 on the keyboard and from 0 in the enum.
         if let digit = Int(characters), let preset = SplitTree.Preset(rawValue: digit - 1) {
             load(preset)
+
             return true
         }
+
         return false
     }
 
+    // MARK: Edits from the toolbar and keyboard
+
+    /// Replace the layout being edited with a preset.
+    ///
+    /// - Parameter preset: The preset to load.
     func load(_ preset: SplitTree.Preset) {
         draggedDivider = nil
         tree = SplitTree(preset: preset)
     }
 
+    /// Change the gap, held within PineOS's range.
+    ///
+    /// - Parameter value: The requested gap, in points; anything a text field can produce.
     func setGap(_ value: Double) {
         // "nan" parses as a Double; converting it to Int for the field would trap.
         guard !value.isNaN else {
-            gapField.stringValue = "\(Int(gap))"
+            toolbar.showGap(gap)
+
             return
         }
+
         gap = min(max(value, Self.gapRange.lowerBound), Self.gapRange.upperBound)
     }
+}
 
-    // MARK: Toolbar
+extension ZoneEditorCanvas: ZoneEditorToolbarDelegate {
 
-    private func makeToolbar() -> NSView {
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
-
-        for preset in SplitTree.Preset.allCases {
-            let button = ToolbarButton(title: "\(preset.rawValue + 1): \(preset.title)", style: .preset) {
-                [weak self] in self?.load(preset)
-            }
-            stack.addArrangedSubview(button)
-        }
-        stack.addArrangedSubview(spacer())
-        stack.addArrangedSubview(label("Gap:"))
-
-        gapField.font = .systemFont(ofSize: 13)
-        gapField.textColor = .white
-        gapField.drawsBackground = true
-        gapField.backgroundColor = NSColor(white: 50.0 / 255, alpha: 0.9)
-        gapField.isBordered = false
-        gapField.focusRingType = .none
-        gapField.alignment = .left
-        gapField.wantsLayer = true
-        gapField.layer?.cornerRadius = 4
-        gapField.layer?.borderWidth = 1
-        gapField.layer?.borderColor = NSColor(white: 1, alpha: 0.2).cgColor
-        gapField.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        gapField.target = self
-        gapField.action = #selector(gapFieldCommitted)
-        let gapControl = NSStackView(views: [
-            gapField,
-            ToolbarButton(title: "−", style: .preset) { [weak self] in
-                guard let self else { return }
-                self.setGap(self.gap - Self.gapStep)
-            },
-            ToolbarButton(title: "+", style: .preset) { [weak self] in
-                guard let self else { return }
-                self.setGap(self.gap + Self.gapStep)
-            },
-        ])
-        gapControl.spacing = 2
-        stack.addArrangedSubview(gapControl)
-        stack.addArrangedSubview(label("pt"))
-        stack.addArrangedSubview(spacer())
-        stack.addArrangedSubview(ToolbarButton(title: "Cancel", style: .cancel) { [weak self] in self?.onCancel?() })
-        stack.addArrangedSubview(ToolbarButton(title: "Apply", style: .action) { [weak self] in self?.onApply?() })
-
-        let bar = ToolbarBackground()
-        bar.addSubview(stack)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: bar.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
-        ])
-        return bar
+    /// Load the preset whose button was clicked.
+    ///
+    /// - Parameters:
+    ///   - toolbar: The canvas's toolbar.
+    ///   - preset: The preset to load.
+    func toolbar(_ toolbar: ZoneEditorToolbar, didChoose preset: SplitTree.Preset) {
+        load(preset)
     }
 
-    @objc private func gapFieldCommitted() {
-        setGap(Double(gapField.stringValue) ?? gap)
+    /// Nudge the gap by a stepper's click.
+    ///
+    /// - Parameters:
+    ///   - toolbar: The canvas's toolbar.
+    ///   - delta: The change to make, in points.
+    func toolbar(_ toolbar: ZoneEditorToolbar, didStepGapBy delta: Double) {
+        setGap(gap + delta)
+    }
+
+    /// Take a typed gap, then hand the keyboard back to the canvas so
+    /// Return and Escape work again without another click.
+    ///
+    /// - Parameters:
+    ///   - toolbar: The canvas's toolbar.
+    ///   - text: What was typed. Text that is not a number leaves the gap as it was.
+    func toolbar(_ toolbar: ZoneEditorToolbar, didCommitGapText text: String) {
+        setGap(Double(text) ?? gap)
         window?.makeFirstResponder(self)
     }
 
-    private func label(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.textColor = NSColor(white: 1, alpha: 0.7)
-        label.font = .systemFont(ofSize: 13)
-        return label
+    /// Pass Cancel on to the editor.
+    ///
+    /// - Parameter toolbar: The canvas's toolbar.
+    func toolbarDidCancel(_ toolbar: ZoneEditorToolbar) {
+        onCancel?()
     }
 
-    private func spacer() -> NSView {
-        let view = NSView()
-        view.widthAnchor.constraint(equalToConstant: 8).isActive = true
-        return view
-    }
-}
-
-/// The toolbar's rounded dark panel. Swallows clicks so they never reach
-/// the canvas underneath and split a zone.
-private final class ToolbarBackground: NSView {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(white: 30.0 / 255, alpha: 0.85).cgColor
-        layer?.cornerRadius = 8
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func mouseDown(with event: NSEvent) {}
-    override func rightMouseDown(with event: NSEvent) {}
-}
-
-/// PineOS's three button styles: grey preset, grey cancel, blue action.
-final class ToolbarButton: NSButton {
-    enum Style { case preset, cancel, action }
-
-    private let style: Style
-    private let handler: () -> Void
-    private var hovering = false { didSet { updateColors() } }
-
-    init(title: String, style: Style, handler: @escaping () -> Void) {
-        self.style = style
-        self.handler = handler
-        super.init(frame: .zero)
-        isBordered = false
-        wantsLayer = true
-        layer?.cornerRadius = 4
-        attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13),
-            .foregroundColor: NSColor.white,
-        ])
-        target = self
-        action = #selector(fire)
-        updateColors()
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                       owner: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var intrinsicContentSize: NSSize {
-        let text = attributedTitle.size()
-        let padding: CGFloat = style == .preset ? 12 : 16
-        return NSSize(width: ceil(text.width) + padding * 2, height: 28)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
-
-    @objc private func fire() { handler() }
-
-    private func updateColors() {
-        switch style {
-        case .action:
-            layer?.backgroundColor = (hovering
-                ? NSColor(srgbRed: 60 / 255, green: 140 / 255, blue: 240 / 255, alpha: 0.9)
-                : NSColor(srgbRed: 40 / 255, green: 120 / 255, blue: 220 / 255, alpha: 0.9)).cgColor
-            layer?.borderWidth = 0
-        case .preset, .cancel:
-            let grey: CGFloat = (hovering && style == .preset) ? 80 : 60
-            layer?.backgroundColor = NSColor(white: grey / 255, alpha: 0.9).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor(white: 1, alpha: 0.2).cgColor
-        }
+    /// Pass Apply on to the editor.
+    ///
+    /// - Parameter toolbar: The canvas's toolbar.
+    func toolbarDidApply(_ toolbar: ZoneEditorToolbar) {
+        onApply?()
     }
 }

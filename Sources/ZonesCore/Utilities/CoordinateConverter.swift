@@ -18,15 +18,24 @@ public struct CoordinateConverter {
     /// Test seam to inject primary screen height without reading NSScreen.
     public static var primaryScreenHeightProvider: (() -> CGFloat)?
 
-    /// Height of the primary screen in points.
+    /// Height of the primary screen in points: the injected one when a test
+    /// has set it, otherwise that of the first screen AppKit lists, which is
+    /// always the primary. Zero when no display is attached.
     public static var primaryScreenHeight: CGFloat {
         if let provider = primaryScreenHeightProvider {
             return provider()
         }
+
         return NSScreen.screens.first?.frame.height ?? 0
     }
 
     /// Convert a CG rect (top-left origin) to an AppKit rect (bottom-left origin).
+    ///
+    /// - Parameters:
+    ///   - cgRect: The rect to convert.
+    ///   - primaryHeight: The primary display's height, the one reference
+    ///     both spaces share.
+    /// - Returns: The same rect in AppKit coordinates.
     public static func cgToAppKit(_ cgRect: CGRect, primaryHeight: CGFloat = primaryScreenHeight) -> NSRect {
         NSRect(
             x: cgRect.origin.x,
@@ -37,6 +46,12 @@ public struct CoordinateConverter {
     }
 
     /// Convert an AppKit rect (bottom-left origin) to a CG rect (top-left origin).
+    ///
+    /// - Parameters:
+    ///   - nsRect: The rect to convert.
+    ///   - primaryHeight: The primary display's height, the one reference
+    ///     both spaces share.
+    /// - Returns: The same rect in CoreGraphics coordinates.
     public static func appKitToCG(_ nsRect: NSRect, primaryHeight: CGFloat = primaryScreenHeight) -> CGRect {
         CGRect(
             x: nsRect.origin.x,
@@ -47,11 +62,23 @@ public struct CoordinateConverter {
     }
 
     /// Convert a CG point (top-left origin) to an AppKit point (bottom-left origin).
+    ///
+    /// - Parameters:
+    ///   - cgPoint: The point to convert.
+    ///   - primaryHeight: The primary display's height, the one reference
+    ///     both spaces share.
+    /// - Returns: The same point in AppKit coordinates.
     public static func cgToAppKit(_ cgPoint: CGPoint, primaryHeight: CGFloat = primaryScreenHeight) -> NSPoint {
         NSPoint(x: cgPoint.x, y: primaryHeight - cgPoint.y)
     }
 
     /// Convert an AppKit point (bottom-left origin) to a CG point (top-left origin).
+    ///
+    /// - Parameters:
+    ///   - nsPoint: The point to convert.
+    ///   - primaryHeight: The primary display's height, the one reference
+    ///     both spaces share.
+    /// - Returns: The same point in CoreGraphics coordinates.
     public static func appKitToCG(_ nsPoint: NSPoint, primaryHeight: CGFloat = primaryScreenHeight) -> CGPoint {
         CGPoint(x: nsPoint.x, y: primaryHeight - nsPoint.y)
     }
