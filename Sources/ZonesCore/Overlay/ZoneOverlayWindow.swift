@@ -24,9 +24,11 @@ public class ZoneOverlayWindow: NSPanel {
         self.hasShadow = false
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        // Hidden overlays are closed, not just ordered out; under ARC a window
-        // that releases itself on close is released twice.
+        // Under ARC a window that releases itself on close is released twice.
         self.isReleasedWhenClosed = false
+        // No fade: an overlay that is ordered out must be gone at once, not
+        // when an animation gets round to it.
+        self.animationBehavior = .none
 
         self.contentView = overlayView
     }

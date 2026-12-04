@@ -355,10 +355,11 @@ public final class ZonesController {
 
     private func setupDragHandling() {
         dragMonitor.onDragStarted = { [weak self] _, _ in
+            // The overlay is not shown here. The first move of the drag
+            // follows at once and shows it only if the zones are active;
+            // showing it here put it up and took it down again within
+            // milliseconds on every drag made without the modifier held.
             self?.trialExpiredNotice.dragBegan()
-            guard let self = self, self.trialManager.canSnap else { return }
-            let assigned = self.currentAssignedLayouts()
-            self.overlayManager.show(layouts: assigned)
         }
 
         dragMonitor.onDragMoved = { [weak self] location, _, isActivated, isSpanHeld in
