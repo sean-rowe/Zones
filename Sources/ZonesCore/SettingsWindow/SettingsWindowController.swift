@@ -6,8 +6,9 @@ import AppKit
 /// pane re-reads the settings each time the window is shown, because they may
 /// have changed while it was closed.
 final class SettingsWindowController: NSWindowController {
-    /// The window's size when first opened.
-    private static let contentSize = NSSize(width: 560, height: 440)
+    /// The window's size when first opened: wide enough for the widest
+    /// tab (Workspaces needs 616 points), so switching tabs never widens it.
+    private static let contentSize = NSSize(width: 620, height: 440)
 
     /// The window's title.
     private static let windowTitle = "Zones Settings"

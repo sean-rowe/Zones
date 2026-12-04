@@ -113,7 +113,7 @@ final class SettingsWindowTests: XCTestCase {
     }
 
     func testTheOpacitySliderKeepsItsWidthWhenLaidOut() throws {
-        let controller = SettingsWindowController(settings: settings)
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
         let general = try XCTUnwrap(controller.panes.first as? GeneralSettingsPane)
 
         controller.window?.contentView?.layoutSubtreeIfNeeded()
@@ -222,6 +222,21 @@ final class SettingsWindowTests: XCTestCase {
 
         XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Workspaces", "Excluded Apps"])
         XCTAssertEqual(controller.window?.title, "Zones Settings")
+    }
+
+    func testEveryTabFitsTheWindowWithoutWideningIt() throws {
+        let controller = SettingsWindowController(settings: settings,
+                                                  workspaces: makeWorkspaceStore(holding: [Self.coding, Self.writing]))
+        let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
+        var widths: [String: CGFloat] = [:]
+
+        for (index, pane) in controller.panes.enumerated() {
+            tabView.selectTabViewItem(at: index)
+            controller.window?.layoutIfNeeded()
+            widths[pane.title] = controller.window?.frame.width
+        }
+
+        XCTAssertEqual(Set(widths.values).count, 1, "the window changes width between tabs: \(widths)")
     }
 
     func testPresentingShowsValuesChangedWhileTheWindowWasClosed() throws {

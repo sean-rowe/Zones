@@ -394,7 +394,7 @@ public final class ZonesController {
         alert.addButton(withTitle: WorkspacePrompt.save)
         alert.addButton(withTitle: WorkspacePrompt.cancel)
         alert.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
 
         return alert.runModal() == WorkspacePrompt.saveResponse ? field.stringValue : nil
     }
