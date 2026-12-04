@@ -26,6 +26,9 @@ final class ZoneAssignmentStoreTests: XCTestCase {
     }
 
     override func tearDown() {
+        // A write still queued would put the file back after it is removed.
+        store.waitForPendingWrites()
+
         if FileManager.default.fileExists(atPath: tempURL.path) {
             try? FileManager.default.removeItem(at: tempURL)
         }
@@ -63,6 +66,32 @@ final class ZoneAssignmentStoreTests: XCTestCase {
         XCTAssertEqual(restoredAssignment?.displayIdentity, display)
         XCTAssertEqual(restoredAssignment?.windowIdentity.bundleIdentifier, "com.apple.Safari")
         XCTAssertEqual(restoredAssignment?.windowIdentity.windowTitle, "Piny Ridge Labs")
+    }
+
+    func testAnAssignmentIsOnDiskOnceThePendingWritesAreDone() {
+        store.assign(window: testWindow, display: DisplayIdentity(key: "test-display-1", source: .uuid),
+                     layoutID: UUID(), zoneIndex: 1, snappedRect: CGRect(x: 0, y: 0, width: 960, height: 1080))
+
+        store.waitForPendingWrites()
+
+        XCTAssertEqual(ZoneAssignmentStore(fileURL: tempURL).assignment(for: testWindow)?.zoneIndex, 1)
+    }
+
+    func testTheControllerFinishesTheStoresPendingWrites() {
+        let center = NotificationCenter()
+        let controller = ZonesController(
+            permission: AccessibilityPermission(notificationCenter: center, trustProvider: { true }),
+            settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: center),
+            layouts: LayoutStore(storage: InMemorySettingsStorage()),
+            displays: DisplayObserver(sourceCenter: center, notificationCenter: center),
+            assignmentStore: store
+        )
+        store.assign(window: testWindow, display: DisplayIdentity(key: "test-display-1", source: .uuid),
+                     layoutID: UUID(), zoneIndex: 1, snappedRect: CGRect(x: 0, y: 0, width: 960, height: 1080))
+
+        controller.finishPendingWrites()
+
+        XCTAssertEqual(ZoneAssignmentStore(fileURL: tempURL).assignment(for: testWindow)?.zoneIndex, 1)
     }
 
     func testDraggedOutsideWithoutSnappingDropsAssignment() {

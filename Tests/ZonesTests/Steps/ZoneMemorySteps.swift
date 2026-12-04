@@ -97,6 +97,9 @@ final class ZoneMemorySteps {
     func tearDown() {
         CoordinateConverter.primaryScreenHeightProvider = nil
         WindowAppearanceWaiter.waiterOverride = nil
+
+        // A write still queued would put the file back after it is removed.
+        store.waitForPendingWrites()
         try? FileManager.default.removeItem(at: tempURL)
     }
 

@@ -66,6 +66,9 @@ final class DragSnapCoordinatorTests: XCTestCase {
         overlay?.hide()
         licensing?.tearDown()
 
+        // A write still queued would put the file back after it is removed.
+        assignments?.waitForPendingWrites()
+
         if let storageURL {
             try? FileManager.default.removeItem(at: storageURL)
         }

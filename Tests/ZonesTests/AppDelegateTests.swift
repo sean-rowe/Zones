@@ -34,6 +34,15 @@ final class AppDelegateTests: XCTestCase {
         )
     }
 
+    func testQuittingFinishesThePendingWrites() {
+        var finishCount = 0
+        delegate.finishApp = { finishCount += 1 }
+
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+        XCTAssertEqual(finishCount, 1)
+    }
+
     func testAnAppThatDidNotMoveStarts() {
         launch(moved: false)
 

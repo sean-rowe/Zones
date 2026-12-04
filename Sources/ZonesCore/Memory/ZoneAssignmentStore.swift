@@ -230,6 +230,14 @@ public final class ZoneAssignmentStore {
         }
     }
 
+    /// Blocks until every write `save()` has queued is on disk.
+    ///
+    /// Zones calls this as it quits, so a window snapped just before quitting
+    /// is still remembered at the next launch.
+    public func waitForPendingWrites() {
+        queue.sync {}
+    }
+
     /// Synchronous save for tests
     ///
     /// - Throws: `ZoneAssignmentStoreError` naming the step that failed.

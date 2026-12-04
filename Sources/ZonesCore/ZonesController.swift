@@ -16,6 +16,7 @@ public final class ZonesController {
     private let dragMonitor: DragMonitor
     private let overlayManager: ZoneOverlayManager
     private let hotKeyManager: HotKeyManager
+    private let assignmentStore: ZoneAssignmentStore
     private let windowRestorer: WindowRestorer
     private let licensing: ZonesLicensing
     public let updater: UpdaterService
@@ -84,6 +85,7 @@ public final class ZonesController {
         self.dragMonitor = dragMonitor
         self.overlayManager = overlayManager
         self.hotKeyManager = hotKeyManager
+        self.assignmentStore = assignmentStore
         self.licensing = licensing
         self.updater = updater
         self.aboutWindowController = aboutWindowController
@@ -130,6 +132,12 @@ public final class ZonesController {
                   snapper: WindowSnapper(),
                   hotKeyManager: HotKeyManager(),
                   assignmentStore: .shared)
+    }
+
+    /// Finishes the work a quit must not cut off: the zone memory that is
+    /// still being written in the background.
+    public func finishPendingWrites() {
+        assignmentStore.waitForPendingWrites()
     }
 
     /// Puts the icon in the menu bar, starts watching permission, displays and

@@ -13,6 +13,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Seam: starts the app's work. The controller's `start()` by default.
     lazy var startApp: () -> Void = { [controller] in controller.start() }
 
+    /// Seam: finishes the app's work as it quits. The controller's
+    /// `finishPendingWrites()` by default.
+    lazy var finishApp: () -> Void = { [controller] in controller.finishPendingWrites() }
+
     /// Hold the controller that does the app's actual work.
     ///
     /// - Parameter controller: The controller to start once the app has launched.
@@ -50,5 +54,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         startApp()
+    }
+
+    /// Lets writes still in flight reach the disk before the process ends.
+    ///
+    /// - Parameter notification: The will-terminate notification.
+    public func applicationWillTerminate(_ notification: Notification) {
+        finishApp()
     }
 }
