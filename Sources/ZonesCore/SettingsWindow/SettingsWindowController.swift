@@ -1,0 +1,75 @@
+import AppKit
+
+/// The Settings window: one tab per pane.
+///
+/// Built on first use and kept, so it reopens where the user left it. Every
+/// pane re-reads the settings each time the window is shown, because they may
+/// have changed while it was closed.
+final class SettingsWindowController: NSWindowController {
+    /// The window's size when first opened.
+    private static let contentSize = NSSize(width: 560, height: 440)
+
+    /// The window's title.
+    private static let windowTitle = "Zones Settings"
+
+    /// Name the window's position is remembered under.
+    private static let frameAutosaveName = "ZonesSettingsWindow"
+
+    private let tabView = NSTabView()
+
+    /// The panes, in tab order.
+    let panes: [SettingsPane]
+
+    /// A window holding the given panes.
+    ///
+    /// - Parameter panes: The tabs, in order.
+    init(panes: [SettingsPane]) {
+        self.panes = panes
+
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.contentSize),
+                              styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.title = Self.windowTitle
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.setFrameAutosaveName(Self.frameAutosaveName)
+
+        super.init(window: window)
+
+        for pane in panes {
+            let item = NSTabViewItem()
+            item.label = pane.title
+            item.view = pane
+            tabView.addTabViewItem(item)
+        }
+
+        window.contentView = tabView
+    }
+
+    /// The standard set of panes, all editing one settings store.
+    ///
+    /// - Parameter settings: The settings every pane reads and writes.
+    convenience init(settings: Settings) {
+        self.init(panes: [
+            GeneralSettingsPane(settings: settings),
+            ExcludedAppsSettingsPane(settings: settings),
+        ])
+    }
+
+    /// Not supported: the window is built in code.
+    ///
+    /// - Parameter coder: Unused.
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    /// Refreshes every pane and brings the window to the front.
+    ///
+    /// Zones is a menu bar app with no Dock icon, so it activates itself
+    /// first; otherwise the window would open behind the frontmost app.
+    func present() {
+        panes.forEach { $0.reloadFromSettings() }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
