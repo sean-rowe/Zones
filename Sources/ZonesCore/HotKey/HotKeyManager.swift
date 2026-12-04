@@ -219,7 +219,7 @@ public final class HotKeyManager {
     /// - Parameter index: zero-based index of the zone.
     /// - Returns: false when there is no window to move or no such zone.
     public func snapFocusedWindow(toZoneIndex index: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
+        guard let target = currentSnapTarget(on: displaysProvider()) else { return false }
 
         guard let zoneFrame = zoneFrame(at: index, on: target.display, layout: target.layout) else { return false }
 
@@ -233,7 +233,7 @@ public final class HotKeyManager {
     /// - Parameter direction: 1 for the next zone, -1 for the previous one.
     /// - Returns: false when there is no window to move or no zone to move to.
     public func cycleFocusedWindow(direction: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
+        guard let target = currentSnapTarget(on: displaysProvider()) else { return false }
 
         let count = target.layout.zones.count
 
@@ -263,9 +263,11 @@ public final class HotKeyManager {
     /// - Returns: false when there is one display only, or the other display
     ///   has no layout to snap into.
     public func moveFocusedWindowToDisplay(direction: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
-
+        // One snapshot of the displays serves the whole move: the Dock or the
+        // menu bar can change a display's visible frame between two reads.
         let displays = displaysProvider()
+
+        guard let target = currentSnapTarget(on: displays) else { return false }
 
         guard displays.count > 1, let currentDisplayIndex = displays.firstIndex(of: target.display) else {
             return false
@@ -368,15 +370,15 @@ public final class HotKeyManager {
 
     /// Works out which window a shortcut applies to and where it is.
     ///
+    /// - Parameter displays: The attached displays, read once by the caller.
     /// - Returns: nil when there is no focused window, it is full screen (a
     ///   full-screen window lives in its own Space and must not be resized),
     ///   or its display has no layout.
-    private func currentSnapTarget() -> SnapTarget? {
+    private func currentSnapTarget(on displays: [ScreenGeometry]) -> SnapTarget? {
         guard let window = focusedWindowProvider(), !isFullScreenProvider(window) else { return nil }
 
         guard let frame = windowFrameProvider(window) else { return nil }
 
-        let displays = displaysProvider()
         let centerInAppKit = CoordinateConverter.cgToAppKit(CGPoint(x: frame.midX, y: frame.midY))
 
         // A window whose centre is on no display falls back to the first one.

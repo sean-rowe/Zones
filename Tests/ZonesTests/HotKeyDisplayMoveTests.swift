@@ -33,6 +33,9 @@ final class HotKeyDisplayMoveTests: XCTestCase {
     /// How far a snapped frame may differ from the zone's frame.
     private static let accuracy: CGFloat = 0.5
 
+    /// How much a shown Dock takes off the bottom of a display.
+    private static let dockHeight: CGFloat = 70
+
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
 
     private let left = ScreenGeometry(
@@ -143,6 +146,27 @@ final class HotKeyDisplayMoveTests: XCTestCase {
         XCTAssertTrue(press(Key.next))
 
         assertSnapped(toZone: 0, of: right)
+    }
+
+    func testTheMoveWorksWhenTheDockChangesTheDisplayMidway() {
+        layouts = [left.identity: LayoutTemplate.columns(2), right.identity: LayoutTemplate.columns(2)]
+        placeWindow(inZone: 1, of: left)
+
+        // Every read after the first sees the Dock shown on the left display.
+        let visibleAboveDock = CGRect(x: left.visibleFrame.minX, y: left.visibleFrame.minY + Self.dockHeight,
+                                      width: left.visibleFrame.width,
+                                      height: left.visibleFrame.height - Self.dockHeight)
+        let leftWithDock = ScreenGeometry(identity: left.identity, frame: left.frame, visibleFrame: visibleAboveDock)
+        var reads = 0
+        manager.displaysProvider = { [left, right] in
+            reads += 1
+
+            return reads == 1 ? [left, right] : [leftWithDock, right]
+        }
+
+        XCTAssertTrue(press(Key.next))
+
+        assertSnapped(toZone: 1, of: right)
     }
 
     func testOneDisplayLeavesTheShortcutToTheApp() {
