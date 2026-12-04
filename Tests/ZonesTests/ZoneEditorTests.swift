@@ -371,7 +371,8 @@ final class ZoneEditorTests: XCTestCase {
         let editor = ZoneEditor(store: readOnlyStore, settings: settings)
         let canvas = editor.makeCanvas(for: display, size: size)
         editors.append(editor)
-        XCTAssertNotNil(canvas)
+        canvas.setGap(gapBefore + ZoneEditorToolbar.gapStep)
+        XCTAssertNotEqual(canvas.gap, gapBefore, "the edit must differ, or an unchanged gap proves nothing")
 
         var applied = 0
         var closed = 0

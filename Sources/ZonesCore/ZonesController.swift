@@ -1,4 +1,5 @@
 import AppKit
+import PinyridgeLicensing
 
 /// Wires the subsystems together.
 ///
@@ -16,7 +17,7 @@ public final class ZonesController {
     private let overlayManager: ZoneOverlayManager
     private let hotKeyManager: HotKeyManager
     private let windowRestorer: WindowRestorer
-    private let trialManager: TrialManager
+    private let licensing: ZonesLicensing
     public let updater: UpdaterService
     public let aboutWindowController: AboutWindowController
     let trialExpiredNotice = TrialExpiredNotice()
@@ -28,9 +29,9 @@ public final class ZonesController {
     private lazy var statusItemController = StatusItemController(actions: makeStatusItemActions())
     private let dragSnapCoordinator: DragSnapCoordinator
 
-    /// Seam: tests record the states instead of posting notifications.
-    var trialReminderPoster: (LicenseState) -> Void = { state in
-        TrialReminder.deliverIfNeeded(state: state)
+    /// Seam: tests record the address instead of opening a browser.
+    var openURL: (URL) -> Void = { url in
+        NSWorkspace.shared.open(url)
     }
 
     /// The status item's menu.
@@ -59,7 +60,8 @@ public final class ZonesController {
     ///   - hotKeyManager: Handles the global shortcuts.
     ///   - assignmentStore: Remembers which zone a window is in.
     ///   - windowRestorer: Puts remembered windows back; made from the other parts when nil.
-    ///   - trialManager: Says whether snapping is allowed.
+    ///   - licensing: The license store, the trial clock that says whether
+    ///     snapping is allowed, and the trial reminder.
     ///   - updater: Looks for new versions.
     ///   - aboutWindowController: Shows the About window.
     public init(permission: AccessibilityPermission = .shared,
@@ -72,7 +74,7 @@ public final class ZonesController {
                 hotKeyManager: HotKeyManager = HotKeyManager(),
                 assignmentStore: ZoneAssignmentStore = .shared,
                 windowRestorer: WindowRestorer? = nil,
-                trialManager: TrialManager = .shared,
+                licensing: ZonesLicensing = ZonesLicensing(),
                 updater: UpdaterService = .shared,
                 aboutWindowController: AboutWindowController = AboutWindowController()) {
         self.permission = permission
@@ -82,7 +84,7 @@ public final class ZonesController {
         self.dragMonitor = dragMonitor
         self.overlayManager = overlayManager
         self.hotKeyManager = hotKeyManager
-        self.trialManager = trialManager
+        self.licensing = licensing
         self.updater = updater
         self.aboutWindowController = aboutWindowController
 
@@ -99,7 +101,7 @@ public final class ZonesController {
             snapper: snapper,
             assignmentStore: assignmentStore,
             layouts: layouts,
-            trialManager: trialManager,
+            trialManager: licensing.trialManager,
             trialExpiredNotice: trialExpiredNotice
         )
 
@@ -136,6 +138,7 @@ public final class ZonesController {
         // Status item first and unconditionally.
         statusItemController.install()
         observeEnvironment()
+        prepareTrialReminders()
         checkTrialReminders()
 
         let onboarding = OnboardingWindowController()
@@ -175,14 +178,20 @@ public final class ZonesController {
             name: NSWorkspace.didWakeNotification, object: nil)
     }
 
+    /// Makes a click on a trial reminder open the page where Zones is bought.
+    ///
+    /// Before this a reminder said the trial was ending and a click on it did
+    /// nothing at all.
+    func prepareTrialReminders() {
+        licensing.reminder.setupDelegate { [weak self] in
+            self?.openCheckout()
+        }
+    }
+
     /// Tell a trial user where the clock stands, once per milestone.
     @objc private func checkTrialReminders() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                return
-            }
-
-            self.trialReminderPoster(self.trialManager.state)
+            self?.licensing.deliverDueReminder()
         }
     }
 
@@ -251,21 +260,17 @@ public final class ZonesController {
     private func makeStatusItemActions() -> StatusItemController.Actions {
         StatusItemController.Actions(
             statusTitle: { [weak self] in self?.statusTitle ?? "" },
-            trialLine: { [weak self] in self?.trialManager.menuLine },
+            trialLine: { [weak self] in self?.licensing.trialManager.menuLine },
             openEditor: { [weak self] in self?.openEditor() },
-            openCheckout: { Self.openCheckout() },
+            openCheckout: { [weak self] in self?.openCheckout() },
             checkForUpdates: { [weak self] in self?.checkForUpdates() },
             showAbout: { [weak self] in self?.showAbout() }
         )
     }
 
     /// Opens the page where Zones is bought.
-    private static func openCheckout() {
-        guard let url = ZonesStoreConfig.checkoutURL else {
-            return
-        }
-
-        NSWorkspace.shared.open(url)
+    private func openCheckout() {
+        openURL(licensing.product.store.checkoutURL)
     }
 
     /// The menu's first line: whether Zones is working.
@@ -322,7 +327,7 @@ public final class ZonesController {
         windowRestorer.start()
         ZonesLog.info("Zones", "accessibility granted; window management active")
 
-        if !trialManager.canSnap {
+        if !licensing.trialManager.canSnap {
             // Otherwise the only symptom is drags that do nothing.
             ZonesLog.info("Zones", "trial expired and no license; drag snapping is off")
         }

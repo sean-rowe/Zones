@@ -51,6 +51,13 @@ final class ZoneOverlayHighlightTests: XCTestCase {
 
         let single = manager.updateHighlight(at: cgPoint(atFraction: 0.75, of: screen), isSpanHeld: false)
         XCTAssertEqual(single?.zoneIndices, [1])
+
+        // Holding span again without moving must start from nothing: had
+        // letting go only hidden zone 0, it would come back here.
+        let respanned = manager.updateHighlight(at: cgPoint(atFraction: 0.75, of: screen), isSpanHeld: true)
+        XCTAssertEqual(respanned?.zoneIndices, [1])
+        let highlighted = manager.overlayWindows.first?.overlayView.zones.filter { $0.isHighlighted }.map { $0.index }
+        XCTAssertEqual(highlighted, [1])
     }
 
     func testACursorOffEveryDisplayClearsTheHighlight() throws {

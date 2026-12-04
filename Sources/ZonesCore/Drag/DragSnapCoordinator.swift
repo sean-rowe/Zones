@@ -1,4 +1,5 @@
 import AppKit
+import PinyridgeLicensing
 
 /// Turns a window drag into zones on screen and, on release, a snapped window.
 ///

@@ -233,15 +233,18 @@ Tack solved (2) by splitting the site into its own repo (`tack-web`) which
 fetches artifacts from a GitHub Release and refuses to deploy an incomplete set.
 **Zones should be born with that split**, not grow into it.
 
-Licensing and trial (`LicenseStore`, `TrialManager`, `TrialReminder`) port from
-Tack against `zones.pinyridgelabs.com`.
+Licensing and trial (`LicenseStore`, `TrialManager`, `TrialReminder`) come from
+the `PinyridgeLicensing` package Zones shares with Tack, against
+`zones.pinyridgelabs.com`. Zones describes itself to that code once
+(`LicensedProduct.zones`) and makes its one store, trial clock and reminder in
+`ZonesLicensing`.
 The final agreed hostnames are fixed as:
 - **API Base**: `https://zones.pinyridgelabs.com/api/licenses`
 - **Checkout URL**: `https://zones.pinyridgelabs.com/#pricing`
 - **Appcast URL**: `https://zones.pinyridgelabs.com/appcast.xml`
 - **URL Scheme**: `zones://activate?key=…`
 
-These hostnames are compiled into the binary (`ZonesStoreConfig`) and must remain permanent.
+These hostnames are compiled into the binary (`ZonesStoreConfig`, `LicensedProduct.zones`) and must remain permanent.
 
 ---
 

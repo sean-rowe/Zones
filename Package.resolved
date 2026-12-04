@@ -1,6 +1,15 @@
 {
   "pins" : [
     {
+      "identity" : "pinyridgekit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sean-rowe/PinyridgeKit.git",
+      "state" : {
+        "revision" : "df617927c1bde3c415b64da903730d4b3209d0df",
+        "version" : "0.1.0"
+      }
+    },
+    {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
