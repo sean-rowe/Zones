@@ -26,9 +26,12 @@ final class WorkspaceProfileTests: XCTestCase {
     private var layout: ZoneLayout!
     private var assignmentsURL: URL!
     private var windows: [WindowInfo] = []
+    private var resolvedTitles: [CGWindowID: String] = [:]
     private var launchable: Set<String> = []
+    private var launchedAppsShowAWindow = false
     private var launched: [String] = []
     private var moved: [String] = []
+    private var snapsSucceed = true
 
     override func setUp() {
         super.setUp()
@@ -42,9 +45,12 @@ final class WorkspaceProfileTests: XCTestCase {
         assignmentsURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("workspace_profile_tests_\(UUID().uuidString).json")
         windows = []
+        resolvedTitles = [:]
         launchable = []
+        launchedAppsShowAWindow = false
         launched = []
         moved = []
+        snapsSucceed = true
     }
 
     override func tearDown() {
@@ -188,7 +194,164 @@ final class WorkspaceProfileTests: XCTestCase {
         XCTAssertEqual(remembered.zoneIndices, profile.placements[0].zoneIndices)
     }
 
+    // MARK: - Titles the window server withholds
+
+    func testSavingNamesEachWindowByTheTitleAccessibilityReads() {
+        let listed = open(Self.terminal, titled: "Build")
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        assignments.assign(window: listed, display: Self.display.identity, layoutID: layout.id, zoneIndex: 1,
+                           snappedRect: .zero)
+
+        let profile = makeActivator(assignments: assignments).captureCurrentWorkspace(named: "Work")
+
+        XCTAssertEqual(profile.placements.map(\.matcher.windowTitle), ["Build"])
+        XCTAssertEqual(profile.placements.map(\.zoneIndices), [[1]])
+    }
+
+    func testRestoringFindsTheSavedTitleThroughAccessibility() {
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        open(Self.terminal, titled: "Logs")
+        let build = open(Self.terminal, titled: "Build")
+        let profile = WorkspaceProfile(
+            name: "Work",
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: [ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.terminal, windowTitle: "Build"),
+                                          display: Self.display.identity, zoneIndices: [2])]
+        )
+        var movedIDs: [CGWindowID] = []
+        let activator = makeActivator(assignments: assignments)
+        activator.snapWindow = { window, _ in
+            movedIDs.append(window.windowID)
+
+            return true
+        }
+
+        activator.activate(profile)
+
+        XCTAssertEqual(movedIDs, [build.windowID], "the frontmost window was taken instead of the one titled Build")
+    }
+
+    func testARestoredWindowIsRememberedAsTheDragPathNamesIt() {
+        let listed = open(Self.terminal, titled: "Build")
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+
+        makeActivator(assignments: assignments).activate(makeProfile(placing: [Self.terminal]))
+
+        XCTAssertEqual(rememberedZones(of: listed, in: assignments), [0])
+    }
+
+    // MARK: - Which window each placement takes
+
+    func testAWindowCarryingItsSavedTitleIsNotTakenByAnEarlierPlacement() {
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        let news = open(Self.terminal, titled: "News", isTitleWithheld: false)
+        let renamed = open(Self.terminal, titled: "GitHub", isTitleWithheld: false)
+        let profile = WorkspaceProfile(
+            name: "Reading",
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: [
+                ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.terminal, windowTitle: "Docs"),
+                                 display: Self.display.identity, zoneIndices: [0]),
+                ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.terminal, windowTitle: "News"),
+                                 display: Self.display.identity, zoneIndices: [1]),
+            ]
+        )
+
+        makeActivator(assignments: assignments).activate(profile)
+
+        XCTAssertEqual(rememberedZones(of: news, in: assignments), [1])
+        XCTAssertEqual(rememberedZones(of: renamed, in: assignments), [0])
+    }
+
+    // MARK: - Opening missing apps
+
+    func testAWindowThatWillNotMoveIsSkippedAndItsAppNotOpenedAgain() {
+        launchable = [Self.terminal]
+        snapsSucceed = false
+        open(Self.terminal)
+        var profile = makeProfile(placing: [Self.terminal])
+        profile.launchesMissingApps = true
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(activation.skipped, profile.placements)
+        XCTAssertTrue(launched.isEmpty)
+    }
+
+    func testAnOpenAppWithFewerWindowsThanPlacementsIsNotOpenedAgain() {
+        launchable = [Self.terminal]
+        open(Self.terminal)
+        var profile = makeProfile(placing: [Self.terminal, Self.terminal])
+        profile.launchesMissingApps = true
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(activation.placed.count, 1)
+        XCTAssertEqual(activation.skipped.count, 1)
+        XCTAssertTrue(launched.isEmpty, "opening a running app hands back the window already placed")
+    }
+
+    func testAnOpenedAppsWindowIsRememberedInItsZone() {
+        launchable = [Self.notes]
+        launchedAppsShowAWindow = true
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        let appeared = WindowInfo(windowID: 99, ownerPID: 1, ownerName: Self.notes, windowTitle: nil, bounds: .zero,
+                                  bundleIdentifier: Self.notes, layer: 0, isOnScreen: true)
+        var profile = makeProfile(placing: [Self.terminal, Self.notes])
+        profile.launchesMissingApps = true
+        let activator = makeActivator(assignments: assignments)
+        activator.listedWindow = { _ in appeared }
+
+        activator.activate(profile)
+
+        XCTAssertEqual(rememberedZones(of: appeared, in: assignments), [1])
+    }
+
+    func testOpeningAnAppSaysSoBeforeItsWindowAppears() {
+        launchable = [Self.notes]
+        var profile = makeProfile(placing: [Self.notes])
+        profile.launchesMissingApps = true
+        var announced: [String] = []
+        let activator = makeActivator()
+        activator.willPlaceLaunchedApp = { announced.append($0) }
+
+        activator.activate(profile)
+
+        XCTAssertEqual(announced, [Self.notes])
+    }
+
+    func testAnAppThatIsNotInstalledIsNotAnnounced() {
+        var profile = makeProfile(placing: [Self.notes])
+        profile.launchesMissingApps = true
+        var announced: [String] = []
+        let activator = makeActivator()
+        activator.willPlaceLaunchedApp = { announced.append($0) }
+
+        activator.activate(profile)
+
+        XCTAssertTrue(announced.isEmpty)
+    }
+
+    // MARK: - Displays sharing an identity
+
+    func testSavingWithTwoDisplaysSharingAnIdentityKeepsOne() {
+        let twin = ScreenGeometry(identity: Self.display.identity, frame: Self.display.frame,
+                                  visibleFrame: Self.display.visibleFrame)
+
+        let profile = WorkspaceProfile.capture(named: "Mirrored", displays: [Self.display, twin], layouts: layouts,
+                                               windows: []) { _ in nil }
+
+        XCTAssertEqual(profile.displayLayouts, [ProfileDisplayLayout(display: Self.display.identity,
+                                                                     layoutID: layout.id)])
+    }
+
     // MARK: - Workspaces tab
+
+    func testWithNoWorkspacesTheTabSaysHowToSaveOne() {
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+
+        XCTAssertTrue(Self.texts(in: pane).contains(WorkspacesSettingsPane.emptyNoteText))
+    }
 
     func testTheTabShowsARowPerWorkspace() {
         let coding = makeProfile(placing: [Self.terminal], shortcut: Self.commandOptionW)
@@ -293,17 +456,34 @@ final class WorkspaceProfileTests: XCTestCase {
         )
     }
 
-    /// Opens a window of an app.
+    /// Opens a window of an app, behind those already open.
     ///
-    /// - Parameter app: The app's bundle identifier.
-    /// - Returns: The window.
+    /// - Parameters:
+    ///   - app: The app's bundle identifier.
+    ///   - title: The window's title, as Accessibility reads it.
+    ///   - isTitleWithheld: Whether the window server withholds the title
+    ///     from its list, as it does when Zones lacks Screen Recording.
+    /// - Returns: The window as the window server lists it.
     @discardableResult
-    private func open(_ app: String) -> WindowInfo {
-        let window = WindowInfo(windowID: CGWindowID(windows.count + 1), ownerPID: 1, ownerName: app,
-                                windowTitle: nil, bounds: .zero, bundleIdentifier: app, layer: 0, isOnScreen: true)
+    private func open(_ app: String, titled title: String? = nil, isTitleWithheld: Bool = true) -> WindowInfo {
+        let windowID = CGWindowID(windows.count + 1)
+        let window = WindowInfo(windowID: windowID, ownerPID: 1, ownerName: app,
+                                windowTitle: isTitleWithheld ? nil : title, bounds: .zero, bundleIdentifier: app,
+                                layer: 0, isOnScreen: true)
         windows.append(window)
+        resolvedTitles[windowID] = title
 
         return window
+    }
+
+    /// The zone memory a window is remembered in.
+    ///
+    /// - Parameters:
+    ///   - window: The window as listed.
+    ///   - assignments: Zone memory.
+    /// - Returns: The zones, or nil when the window is not remembered.
+    private func rememberedZones(of window: WindowInfo, in assignments: ZoneAssignmentStore) -> [Int]? {
+        assignments.assignment(for: window)?.zoneIndices
     }
 
     /// An activator over this test's stores, recording what it moves and opens.
@@ -314,15 +494,22 @@ final class WorkspaceProfileTests: XCTestCase {
         let activator = WorkspaceActivator(
             layouts: layouts, settings: settings,
             assignmentStore: assignments ?? ZoneAssignmentStore(fileURL: assignmentsURL),
-            windowProvider: FixedWindows(windows: windows),
-            launcher: ScriptedLauncher(installed: launchable) { [unowned self] in self.launched.append($0) }
+            windowProvider: FixedWindows(windows: windows, resolvedTitles: resolvedTitles),
+            launcher: ScriptedLauncher(installed: launchable, showsAWindow: launchedAppsShowAWindow) { [unowned self] in
+                self.launched.append($0)
+            }
         )
         activator.displaysProvider = { [Self.display] }
         activator.snapWindow = { [unowned self] window, _ in
+            guard self.snapsSucceed else {
+                return false
+            }
+
             self.moved.append(window.bundleIdentifier ?? window.ownerName)
 
             return true
         }
+        activator.snapLaunchedWindow = { _, _ in }
 
         return activator
     }
@@ -341,6 +528,16 @@ final class WorkspaceProfileTests: XCTestCase {
             workspaces: store,
             workspaceActivator: makeActivator()
         )
+    }
+
+    /// Every label's text in a view and its subviews.
+    ///
+    /// - Parameter view: The view.
+    /// - Returns: The texts, depth first.
+    private static func texts(in view: NSView) -> [String] {
+        let own = (view as? NSTextField).map { [$0.stringValue] } ?? []
+
+        return own + view.subviews.flatMap(texts(in:))
     }
 
     /// Sends a control's action to its target, as a click does.
@@ -365,13 +562,24 @@ final class WorkspaceProfileTests: XCTestCase {
     }
 }
 
-/// A window list that never changes.
+/// A window list that never changes, whose titles may be withheld from the
+/// plain list and read only through Accessibility.
 private struct FixedWindows: WindowProvider {
     let windows: [WindowInfo]
+    var resolvedTitles: [CGWindowID: String] = [:]
 
-    /// - Returns: The windows.
+    /// - Returns: The windows, as the window server lists them.
     func listWindows() -> [WindowInfo] {
         windows
+    }
+
+    /// - Returns: The windows with the titles Accessibility reads.
+    func listWindowsResolvingTitles() -> [WindowInfo] {
+        windows.map {
+            WindowInfo(windowID: $0.windowID, ownerPID: $0.ownerPID, ownerName: $0.ownerName,
+                       windowTitle: resolvedTitles[$0.windowID] ?? $0.windowTitle, bounds: $0.bounds,
+                       bundleIdentifier: $0.bundleIdentifier, layer: $0.layer, isOnScreen: $0.isOnScreen)
+        }
     }
 
     /// - Parameter pid: Unused.
@@ -384,11 +592,14 @@ private struct FixedWindows: WindowProvider {
 /// A launcher that opens only the apps it was told are installed.
 private struct ScriptedLauncher: AppLauncher {
     let installed: Set<String>
+
+    /// Whether an opened app's window appears straight away.
+    var showsAWindow = false
     let onLaunch: (String) -> Void
 
     /// - Parameters:
     ///   - bundleIdentifier: The app to open.
-    ///   - place: Not called: no window ever appears.
+    ///   - place: Called with a stand-in window when `showsAWindow`.
     /// - Returns: Whether the app is installed.
     func launch(bundleIdentifier: String, then place: @escaping (AXUIElement) -> Void) -> Bool {
         guard installed.contains(bundleIdentifier) else {
@@ -396,6 +607,10 @@ private struct ScriptedLauncher: AppLauncher {
         }
 
         onLaunch(bundleIdentifier)
+
+        if showsAWindow {
+            place(AXUIElementCreateApplication(getpid()))
+        }
 
         return true
     }

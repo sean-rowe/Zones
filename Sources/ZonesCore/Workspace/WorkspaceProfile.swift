@@ -155,7 +155,11 @@ public struct WorkspaceProfile: Codable, Identifiable, Equatable, Sendable {
     public static func capture(named name: String, displays: [ScreenGeometry], layouts: LayoutStore,
                                windows: [WindowInfo],
                                assignment: (WindowInfo) -> ZoneAssignment?) -> WorkspaceProfile {
-        let displayLayouts = displays.compactMap { display in
+        // Two displays can share an identity (a geometry key, when neither
+        // has a hardware UUID); the layout store keeps one layout per
+        // identity, so one entry each is all there is to save.
+        var seenDisplays: Set<DisplayIdentity> = []
+        let displayLayouts = displays.filter { seenDisplays.insert($0.identity).inserted }.compactMap { display in
             layouts.assignedLayout(for: display.identity).map {
                 ProfileDisplayLayout(display: display.identity, layoutID: $0.id)
             }

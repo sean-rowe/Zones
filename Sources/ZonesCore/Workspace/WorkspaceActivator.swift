@@ -73,6 +73,25 @@ public struct WorkspaceAppLauncher: AppLauncher {
 public final class WorkspaceActivator {
     private static let logCategory = "Workspace"
 
+    /// Where a placement's window goes.
+    private struct Target {
+        let display: DisplayIdentity
+        let layoutID: UUID
+        let frame: CGRect
+    }
+
+    /// An open window two ways.
+    private struct OpenWindow {
+        /// As `listWindows()` gives it. Zone memory is keyed by this: the
+        /// drag and display-change paths record from that list, whose titles
+        /// the window server may withhold.
+        let listed: WindowInfo
+
+        /// With its title read through Accessibility where the window server
+        /// withheld it, so an app's windows can be told apart.
+        let titled: WindowInfo
+    }
+
     private let layouts: LayoutStore
     private let settings: Settings
     private let assignmentStore: ZoneAssignmentStore
@@ -88,6 +107,15 @@ public final class WorkspaceActivator {
 
     /// Moves a just-opened app's window to a frame in CG screen coordinates.
     public var snapLaunchedWindow: (AXUIElement, CGRect) -> Void
+
+    /// The window-server listing of a just-opened app's window, so zone
+    /// memory can name it; nil when it is not listed yet.
+    public var listedWindow: (AXUIElement) -> WindowInfo?
+
+    /// Told the bundle identifier of each app this activator opens, before
+    /// its window appears, so whatever else places launched apps can leave
+    /// that one alone.
+    public var willPlaceLaunchedApp: (String) -> Void = { _ in }
 
     /// An activator working on the given stores.
     ///
@@ -115,6 +143,12 @@ public final class WorkspaceActivator {
         self.snapLaunchedWindow = { element, frame in
             snapper.snap(element: element, to: frame)
         }
+
+        self.listedWindow = { element in
+            WindowMatcher().cgWindowID(for: element).flatMap { id in
+                windowProvider.listWindows().first { $0.windowID == id }
+            }
+        }
     }
 
     /// The workspace as it is now, as a new profile: every attached display's
@@ -123,9 +157,12 @@ public final class WorkspaceActivator {
     /// - Parameter name: What the menu will call the profile.
     /// - Returns: The profile, not yet saved.
     public func captureCurrentWorkspace(named name: String) -> WorkspaceProfile {
-        WorkspaceProfile.capture(named: name, displays: displaysProvider(), layouts: layouts,
-                                 windows: windowProvider.listWindows()) { [assignmentStore] window in
-            assignmentStore.assignment(for: window)
+        let windows = openWindows()
+        let listedByID = Dictionary(windows.map { ($0.titled.windowID, $0.listed) }) { first, _ in first }
+
+        return WorkspaceProfile.capture(named: name, displays: displaysProvider(), layouts: layouts,
+                                        windows: windows.map(\.titled)) { [assignmentStore] window in
+            assignmentStore.assignment(for: listedByID[window.windowID] ?? window)
         }
     }
 
@@ -134,8 +171,8 @@ public final class WorkspaceActivator {
     /// Each display named by the profile and attached now gets its layout
     /// back. Then each placement takes one open window of its app, the one
     /// with the saved title when there is one, and moves it into its zones.
-    /// A placement with nothing to move is skipped without disturbing the
-    /// rest.
+    /// An app with no open window is opened when the profile says so. A
+    /// placement with nothing to move is skipped without disturbing the rest.
     ///
     /// - Parameter profile: The profile to restore.
     /// - Returns: What happened to each placement.
@@ -143,31 +180,37 @@ public final class WorkspaceActivator {
     public func activate(_ profile: WorkspaceProfile) -> WorkspaceActivation {
         let displays = displaysProvider()
         let layoutIDs = Dictionary(profile.displayLayouts.map { ($0.display, $0.layoutID) }) { first, _ in first }
-        var unclaimed = windowProvider.listWindows()
-        var launchedApps: Set<String> = []
+        let windows = openWindows()
+        let listedByID = Dictionary(windows.map { ($0.titled.windowID, $0.listed) }) { first, _ in first }
+        var appsWithWindows = Set(windows.compactMap(\.titled.bundleIdentifier))
         var activation = WorkspaceActivation()
 
         applyLayouts(layoutIDs, on: displays)
 
-        for placement in profile.placements {
-            guard let display = displays.first(where: { $0.identity == placement.display }),
-                  let layoutID = layoutIDs[placement.display],
-                  let frame = zoneFrame(of: placement, layoutID: layoutID, on: display) else {
+        let targets = profile.placements.map { target(of: $0, layoutIDs: layoutIDs, on: displays) }
+        let claims = Self.claimWindows(for: profile.placements.indices.filter { targets[$0] != nil }
+                                           .map { ($0, profile.placements[$0].matcher) },
+                                       from: windows.map(\.titled))
+
+        for (index, placement) in profile.placements.enumerated() {
+            guard let target = targets[index] else {
                 activation.skipped.append(placement)
 
                 continue
             }
 
-            if let window = Self.claimWindow(matching: placement.matcher, from: &unclaimed),
-               snapWindow(window, frame) {
-                assignmentStore.assign(window: window, display: display.identity, layoutID: layoutID,
-                                       zoneIndex: placement.zoneIndices[0], zoneIndices: placement.zoneIndices,
-                                       snappedRect: frame)
-                activation.placed.append(placement)
-            } else if shouldLaunch(placement, of: profile, launched: launchedApps),
-                      launcher.launch(bundleIdentifier: placement.matcher.bundleIdentifier,
-                                      then: { [snapLaunchedWindow] in snapLaunchedWindow($0, frame) }) {
-                launchedApps.insert(placement.matcher.bundleIdentifier)
+            if let window = claims[index] {
+                if place(window, listedAs: listedByID[window.windowID] ?? window, for: placement, at: target) {
+                    activation.placed.append(placement)
+                } else {
+                    activation.skipped.append(placement)
+                }
+
+                continue
+            }
+
+            if shouldLaunch(placement, of: profile, appsWithWindows: appsWithWindows), launch(placement, at: target) {
+                appsWithWindows.insert(placement.matcher.bundleIdentifier)
                 activation.launching.append(placement)
             } else {
                 activation.skipped.append(placement)
@@ -177,6 +220,42 @@ public final class WorkspaceActivator {
         logSkipped(activation.skipped, in: profile)
 
         return activation
+    }
+
+    /// Takes each placement's window out of the open ones, in two passes:
+    /// first the windows whose saved title is open, then any window of the
+    /// app for the placements still without one. One pass would let an
+    /// earlier placement's fallback take the window a later one names.
+    ///
+    /// - Parameters:
+    ///   - matchers: Each claiming placement's index and matcher, in order.
+    ///   - windows: The open windows, front to back.
+    /// - Returns: The window each placement claimed, by placement index.
+    static func claimWindows(for matchers: [(index: Int, matcher: AppMatcher)],
+                             from windows: [WindowInfo]) -> [Int: WindowInfo] {
+        var unclaimed = windows
+        var claims: [Int: WindowInfo] = [:]
+
+        for match in [AppMatcher.isSameWindow(as:), AppMatcher.isSameApp(as:)] {
+            for (index, matcher) in matchers where claims[index] == nil {
+                if let found = unclaimed.firstIndex(where: match(matcher)) {
+                    claims[index] = unclaimed.remove(at: found)
+                }
+            }
+        }
+
+        return claims
+    }
+
+    /// The open windows, both as listed and with their titles resolved.
+    ///
+    /// - Returns: The windows, front to back.
+    private func openWindows() -> [OpenWindow] {
+        let listedByID = Dictionary(windowProvider.listWindows().map { ($0.windowID, $0) }) { first, _ in first }
+
+        return windowProvider.listWindowsResolvingTitles().map {
+            OpenWindow(listed: listedByID[$0.windowID] ?? $0, titled: $0)
+        }
     }
 
     /// Gives each attached display the layout the profile names for it, when
@@ -193,16 +272,20 @@ public final class WorkspaceActivator {
         }
     }
 
-    /// The frame a placement's window fills: its zones' bounding box.
+    /// Where a placement's window goes: its zones' bounding box on its display.
     ///
     /// - Parameters:
     ///   - placement: The placement.
-    ///   - layoutID: The layout the profile puts on its display.
-    ///   - display: The display.
-    /// - Returns: The frame in CG screen coordinates, or nil when the layout
-    ///   has been deleted or no longer has every zone the placement names.
-    private func zoneFrame(of placement: ProfilePlacement, layoutID: UUID, on display: ScreenGeometry) -> CGRect? {
-        guard let layout = layouts.layout(id: layoutID), !placement.zoneIndices.isEmpty else {
+    ///   - layoutIDs: The profile's layout for each display.
+    ///   - displays: The attached displays.
+    /// - Returns: The target, or nil when the display is not attached, the
+    ///   layout has been deleted, or it no longer has every zone named.
+    private func target(of placement: ProfilePlacement, layoutIDs: [DisplayIdentity: UUID],
+                        on displays: [ScreenGeometry]) -> Target? {
+        guard let display = displays.first(where: { $0.identity == placement.display }),
+              let layoutID = layoutIDs[placement.display],
+              let layout = layouts.layout(id: layoutID),
+              !placement.zoneIndices.isEmpty else {
             return nil
         }
 
@@ -217,38 +300,90 @@ public final class WorkspaceActivator {
             $0.union(frames[$1])
         }
 
-        return CoordinateConverter.appKitToCG(bounding)
+        return Target(display: display.identity, layoutID: layoutID, frame: CoordinateConverter.appKitToCG(bounding))
     }
 
-    /// Takes the window a matcher names out of the unclaimed ones: the one
-    /// with the saved title if open, otherwise the frontmost of its app.
+    /// Moves an open window into its target and remembers it there.
     ///
     /// - Parameters:
-    ///   - matcher: The window wanted.
-    ///   - unclaimed: Windows no placement has taken yet, front to back.
-    /// - Returns: The window, or nil when no window of the app is open.
-    static func claimWindow(matching matcher: AppMatcher, from unclaimed: inout [WindowInfo]) -> WindowInfo? {
-        guard let index = unclaimed.firstIndex(where: matcher.isSameWindow)
-                ?? unclaimed.firstIndex(where: matcher.isSameApp) else {
-            return nil
+    ///   - window: The window, with its title resolved.
+    ///   - listed: The same window as zone memory names it.
+    ///   - placement: The placement it fills.
+    ///   - target: Where it goes.
+    /// - Returns: Whether the window moved.
+    private func place(_ window: WindowInfo, listedAs listed: WindowInfo, for placement: ProfilePlacement,
+                       at target: Target) -> Bool {
+        guard snapWindow(window, target.frame) else {
+            return false
         }
 
-        return unclaimed.remove(at: index)
+        remember(listed, for: placement, at: target)
+
+        return true
     }
 
-    /// Whether a placement with no open window should open its app.
+    /// Opens a placement's app; its first window goes to the target once it
+    /// appears.
+    ///
+    /// - Parameters:
+    ///   - placement: The placement.
+    ///   - target: Where its window goes.
+    /// - Returns: false when the app is not installed.
+    private func launch(_ placement: ProfilePlacement, at target: Target) -> Bool {
+        let bundleIdentifier = placement.matcher.bundleIdentifier
+        let isLaunching = launcher.launch(bundleIdentifier: bundleIdentifier) { [weak self] element in
+            self?.placeLaunchedWindow(element, for: placement, at: target)
+        }
+
+        if isLaunching {
+            willPlaceLaunchedApp(bundleIdentifier)
+        }
+
+        return isLaunching
+    }
+
+    /// Moves a just-opened app's window into its target and remembers it
+    /// there, once the window server lists it.
+    ///
+    /// - Parameters:
+    ///   - element: The window.
+    ///   - placement: The placement it fills.
+    ///   - target: Where it goes.
+    private func placeLaunchedWindow(_ element: AXUIElement, for placement: ProfilePlacement, at target: Target) {
+        snapLaunchedWindow(element, target.frame)
+
+        // Zone memory names a window as the window server lists it. One not
+        // listed yet is still moved; it is remembered the next time it snaps.
+        if let window = listedWindow(element) {
+            remember(window, for: placement, at: target)
+        }
+    }
+
+    /// Records in zone memory that a window fills a placement's zones.
+    ///
+    /// - Parameters:
+    ///   - window: The window, as listed.
+    ///   - placement: The placement.
+    ///   - target: Where it went.
+    private func remember(_ window: WindowInfo, for placement: ProfilePlacement, at target: Target) {
+        assignmentStore.assign(window: window, display: target.display, layoutID: target.layoutID,
+                               zoneIndex: placement.zoneIndices[0], zoneIndices: placement.zoneIndices,
+                               snappedRect: target.frame)
+    }
+
+    /// Whether a placement with no window to claim should open its app.
     ///
     /// - Parameters:
     ///   - placement: The placement.
     ///   - profile: The profile it belongs to.
-    ///   - launched: Apps this activation has already opened; an app opened
-    ///     once has one first window to give, so a second placement of it
-    ///     is skipped.
+    ///   - appsWithWindows: Apps with a window open, or opened by this
+    ///     activation. Opening one of those again would hand back a window
+    ///     another placement has already placed, so it is skipped.
     /// - Returns: true when the profile opens missing apps and this one has
-    ///   not been opened yet.
+    ///   no window.
     private func shouldLaunch(_ placement: ProfilePlacement, of profile: WorkspaceProfile,
-                              launched: Set<String>) -> Bool {
-        profile.launchesMissingApps && !launched.contains(placement.matcher.bundleIdentifier)
+                              appsWithWindows: Set<String>) -> Bool {
+        profile.launchesMissingApps && !appsWithWindows.contains(placement.matcher.bundleIdentifier)
     }
 
     /// Notes the placements that were skipped, for anyone wondering why a

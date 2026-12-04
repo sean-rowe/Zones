@@ -16,6 +16,9 @@ final class SettingsWindowTests: XCTestCase {
     /// A different app that happens to have Alpha's name.
     private static let otherAlpha = ExcludableApp(bundleIdentifier: "com.example.other-alpha", name: "Alpha")
 
+    /// More saved workspaces than the Workspaces tab shows without scrolling.
+    private static let manyWorkspaces = 20
+
     /// How far a laid-out width may differ from the one asked for.
     private static let layoutAccuracy: CGFloat = 0.5
 
@@ -224,19 +227,37 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(controller.window?.title, "Zones Settings")
     }
 
-    func testEveryTabFitsTheWindowWithoutWideningIt() throws {
-        let controller = SettingsWindowController(settings: settings,
-                                                  workspaces: makeWorkspaceStore(holding: [Self.coding, Self.writing]))
+    func testEveryTabFitsTheWindowWithoutResizingItEvenWithManyWorkspaces() throws {
+        let many = (0..<Self.manyWorkspaces).map {
+            WorkspaceProfile(name: "Workspace \($0)", displayLayouts: [], placements: [])
+        }
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore(holding: many))
         let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
-        var widths: [String: CGFloat] = [:]
+        var sizes: [String: NSSize] = [:]
 
         for (index, pane) in controller.panes.enumerated() {
             tabView.selectTabViewItem(at: index)
             controller.window?.layoutIfNeeded()
-            widths[pane.title] = controller.window?.frame.width
+            sizes[pane.title] = controller.window?.frame.size
         }
 
-        XCTAssertEqual(Set(widths.values).count, 1, "the window changes width between tabs: \(widths)")
+        XCTAssertEqual(Set(sizes.values.map { "\($0)" }).count, 1, "the window changes size between tabs: \(sizes)")
+    }
+
+    func testEverySavedWorkspacesRowIsVisible() throws {
+        let controller = SettingsWindowController(settings: settings,
+                                                  workspaces: makeWorkspaceStore(holding: [Self.coding, Self.writing]))
+        let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
+        let index = try XCTUnwrap(controller.panes.firstIndex { $0 is WorkspacesSettingsPane })
+        let pane = try XCTUnwrap(controller.panes[index] as? WorkspacesSettingsPane)
+
+        tabView.selectTabViewItem(at: index)
+        controller.window?.layoutIfNeeded()
+
+        for row in pane.rows.values {
+            XCTAssertEqual(row.recorder.visibleRect.size, row.recorder.bounds.size, "a row is hidden or cut off")
+            XCTAssertGreaterThan(row.recorder.bounds.height, 0)
+        }
     }
 
     func testPresentingShowsValuesChangedWhileTheWindowWasClosed() throws {

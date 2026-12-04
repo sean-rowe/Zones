@@ -117,6 +117,12 @@ public final class ZonesController {
             notificationCenter: displays.notificationCenter
         )
 
+        // A workspace that opens an app places its window itself; the
+        // restorer's snap-on-launch must not move it back to an older zone.
+        self.workspaceActivator.willPlaceLaunchedApp = { [windowRestorer = self.windowRestorer] bundleIdentifier in
+            windowRestorer.leaveNextLaunchAlone(of: bundleIdentifier)
+        }
+
         let dragParts = DragSnapCoordinator.Dependencies(
             dragMonitor: dragMonitor,
             overlayManager: overlayManager,

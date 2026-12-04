@@ -16,6 +16,14 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
     private static let launchCheckboxTitle = "Open missing apps"
     private static let deleteButtonTitle = "Delete"
 
+    /// What the pane says when no workspace is saved.
+    static let emptyNoteText = "No saved workspaces. Arrange your windows in zones, then choose Workspaces › "
+        + "Save Current Workspace as Profile… in the menu bar menu."
+
+    /// Height of the scrolling list of workspaces, in points: room for
+    /// about eight before it scrolls, inside the Settings window's height.
+    static let listHeight: CGFloat = 270
+
     let title = "Workspaces"
 
     /// The rows, by workspace identity.
@@ -24,13 +32,11 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
     private let store: WorkspaceProfileStore
     private let confirmShadowedChord: (KeyCombo, String) -> Bool
     private let rowsStack = NSStackView()
-    private let emptyNote = SettingsLayout.note(
-        "No saved workspaces. Arrange your windows in zones, then choose Workspaces › "
-            + "Save Current Workspace as Profile… in the menu bar menu."
-    )
+    private let emptyNote = SettingsLayout.note(WorkspacesSettingsPane.emptyNoteText)
 
-    /// The workspaces, in the order the rows show them.
-    private var shownIDs: [UUID] = []
+    /// The workspaces, in the order the rows show them; nil until the rows
+    /// are first built, so an empty store still gets its note.
+    private var shownIDs: [UUID]?
     private var storeObserver: NSObjectProtocol?
 
     /// A pane showing and editing one store's workspaces.
@@ -51,7 +57,7 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
 
         SettingsLayout.fill(self, with: [
             SettingsLayout.header("Saved Workspaces"),
-            rowsStack,
+            makeScrollingList(),
             SettingsLayout.note("A workspace's shortcut puts every display's layout back and moves each "
                 + "of its windows into its zone. Apps that are not open are skipped unless "
                 + "“Open missing apps” is on."),
@@ -98,6 +104,42 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
     }
 
     // MARK: - Rows
+
+    /// The rows inside a fixed-height scroll view, so any number of saved
+    /// workspaces fits the window.
+    ///
+    /// - Returns: The scroll view.
+    private func makeScrollingList() -> NSScrollView {
+        let document = TopAlignedView()
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(rowsStack)
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = document
+
+        NSLayoutConstraint.activate([
+            scroll.heightAnchor.constraint(equalToConstant: Self.listHeight),
+
+            // As wide as the rows, plus room for a scroller that takes space
+            // (one does when a mouse is attached).
+            scroll.widthAnchor.constraint(equalTo: rowsStack.widthAnchor,
+                                          constant: NSScroller.scrollerWidth(for: .regular,
+                                                                             scrollerStyle: .legacy)),
+            rowsStack.topAnchor.constraint(equalTo: document.topAnchor),
+            rowsStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            rowsStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor),
+            rowsStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+        ])
+
+        return scroll
+    }
 
     /// Replaces every row with one per workspace.
     ///
@@ -211,4 +253,10 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
     private static func workspaceID(of control: NSView) -> UUID? {
         control.identifier.flatMap { UUID(uuidString: $0.rawValue) }
     }
+}
+
+/// A view whose origin is its top-left corner, so a list shorter than its
+/// scroll view starts at the top rather than the bottom.
+private final class TopAlignedView: NSView {
+    override var isFlipped: Bool { true }
 }
