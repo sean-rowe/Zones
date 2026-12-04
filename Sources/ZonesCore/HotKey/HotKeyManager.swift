@@ -53,7 +53,7 @@ public final class HotKeyManager {
     /// The window a shortcut acts on, with the display and layout it sits in.
     private struct SnapTarget {
         let window: AXUIElement
-        let screen: NSScreen
+        let display: ScreenGeometry
         let layout: ZoneLayout
     }
 
@@ -86,7 +86,8 @@ public final class HotKeyManager {
 
     // Test seams
     public var focusedWindowProvider: () -> AXUIElement? = HotKeyManager.systemFocusedWindow
-    public var screensProvider: () -> [NSScreen] = { NSScreen.screens }
+    /// Seam: the attached displays, primary first.
+    public var displaysProvider: () -> [ScreenGeometry] = ScreenGeometry.attached
     public var windowFrameProvider: (AXUIElement) -> CGRect? = { AccessibilityElement($0).frame }
     public var isFullScreenProvider: (AXUIElement) -> Bool = { AccessibilityElement($0).isFullScreen }
     public var layoutProvider: ((DisplayIdentity) -> ZoneLayout?)?
@@ -218,9 +219,9 @@ public final class HotKeyManager {
     /// - Parameter index: zero-based index of the zone.
     /// - Returns: false when there is no window to move or no such zone.
     public func snapFocusedWindow(toZoneIndex index: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
+        guard let target = currentSnapTarget(on: displaysProvider()) else { return false }
 
-        guard let zoneFrame = zoneFrame(at: index, on: target.screen, layout: target.layout) else { return false }
+        guard let zoneFrame = zoneFrame(at: index, on: target.display, layout: target.layout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
 
@@ -232,7 +233,7 @@ public final class HotKeyManager {
     /// - Parameter direction: 1 for the next zone, -1 for the previous one.
     /// - Returns: false when there is no window to move or no zone to move to.
     public func cycleFocusedWindow(direction: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
+        guard let target = currentSnapTarget(on: displaysProvider()) else { return false }
 
         let count = target.layout.zones.count
 
@@ -240,7 +241,7 @@ public final class HotKeyManager {
 
         let nextIndex: Int
 
-        if let current = currentZoneIndex(for: target.window, on: target.screen, layout: target.layout) {
+        if let current = currentZoneIndex(for: target.window, on: target.display, layout: target.layout) {
             nextIndex = (current + direction + count) % count
         } else if direction > 0 {
             nextIndex = 0
@@ -248,7 +249,7 @@ public final class HotKeyManager {
             nextIndex = count - 1
         }
 
-        guard let zoneFrame = zoneFrame(at: nextIndex, on: target.screen, layout: target.layout) else { return false }
+        guard let zoneFrame = zoneFrame(at: nextIndex, on: target.display, layout: target.layout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
 
@@ -262,24 +263,28 @@ public final class HotKeyManager {
     /// - Returns: false when there is one display only, or the other display
     ///   has no layout to snap into.
     public func moveFocusedWindowToDisplay(direction: Int) -> Bool {
-        guard let target = currentSnapTarget() else { return false }
+        // One snapshot of the displays serves the whole move: the Dock or the
+        // menu bar can change a display's visible frame between two reads.
+        let displays = displaysProvider()
 
-        let screens = screensProvider()
+        guard let target = currentSnapTarget(on: displays) else { return false }
 
-        guard screens.count > 1, let currentScreenIndex = screens.firstIndex(of: target.screen) else { return false }
+        guard displays.count > 1, let currentDisplayIndex = displays.firstIndex(of: target.display) else {
+            return false
+        }
 
-        let targetScreen = screens[(currentScreenIndex + direction + screens.count) % screens.count]
+        let targetDisplay = displays[(currentDisplayIndex + direction + displays.count) % displays.count]
 
-        guard let targetLayout = layoutProvider?(DisplayIdentity.forScreen(targetScreen)),
+        guard let targetLayout = layoutProvider?(targetDisplay.identity),
               !targetLayout.zones.isEmpty else { return false }
 
         // A window in no zone goes to the first one.
-        let currentIndex = currentZoneIndex(for: target.window, on: target.screen, layout: target.layout) ?? 0
+        let currentIndex = currentZoneIndex(for: target.window, on: target.display, layout: target.layout) ?? 0
 
         // Clamps to last zone if target layout is shorter
         let clampedIndex = min(currentIndex, targetLayout.zones.count - 1)
 
-        guard let zoneFrame = zoneFrame(at: clampedIndex, on: targetScreen, layout: targetLayout) else { return false }
+        guard let zoneFrame = zoneFrame(at: clampedIndex, on: targetDisplay, layout: targetLayout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
 
@@ -365,39 +370,39 @@ public final class HotKeyManager {
 
     /// Works out which window a shortcut applies to and where it is.
     ///
+    /// - Parameter displays: The attached displays, read once by the caller.
     /// - Returns: nil when there is no focused window, it is full screen (a
     ///   full-screen window lives in its own Space and must not be resized),
     ///   or its display has no layout.
-    private func currentSnapTarget() -> SnapTarget? {
+    private func currentSnapTarget(on displays: [ScreenGeometry]) -> SnapTarget? {
         guard let window = focusedWindowProvider(), !isFullScreenProvider(window) else { return nil }
 
         guard let frame = windowFrameProvider(window) else { return nil }
 
-        let screens = screensProvider()
         let centerInAppKit = CoordinateConverter.cgToAppKit(CGPoint(x: frame.midX, y: frame.midY))
 
         // A window whose centre is on no display falls back to the first one.
-        guard let screen = screens.first(where: { $0.frame.contains(centerInAppKit) }) ?? screens.first else {
+        guard let display = displays.first(where: { $0.frame.contains(centerInAppKit) }) ?? displays.first else {
             return nil
         }
 
-        guard let layout = layoutProvider?(DisplayIdentity.forScreen(screen)) else { return nil }
+        guard let layout = layoutProvider?(display.identity) else { return nil }
 
-        return SnapTarget(window: window, screen: screen, layout: layout)
+        return SnapTarget(window: window, display: display, layout: layout)
     }
 
     /// The zone the window's centre currently lies in.
     ///
     /// - Parameters:
     ///   - window: the window to locate.
-    ///   - screen: the display whose zones are tested.
+    ///   - display: the display whose zones are tested.
     ///   - layout: the layout on that display.
     /// - Returns: the zone's index, or nil when the centre is in no zone.
-    private func currentZoneIndex(for window: AXUIElement, on screen: NSScreen, layout: ZoneLayout) -> Int? {
+    private func currentZoneIndex(for window: AXUIElement, on display: ScreenGeometry, layout: ZoneLayout) -> Int? {
         guard let frame = windowFrameProvider(window) else { return nil }
 
         let center = CGPoint(x: frame.midX, y: frame.midY)
-        let zones = zoneFrames(on: screen, layout: layout).enumerated().map { (index: $0, rect: $1) }
+        let zones = zoneFrames(on: display, layout: layout).enumerated().map { (index: $0, rect: $1) }
 
         return ZoneHitTester.hitTest(point: center, zones: zones)?.primaryIndex
     }
@@ -406,11 +411,11 @@ public final class HotKeyManager {
     ///
     /// - Parameters:
     ///   - index: zero-based index of the zone.
-    ///   - screen: the display the layout is resolved on.
+    ///   - display: the display the layout is resolved on.
     ///   - layout: the layout holding the zone.
     /// - Returns: nil when the layout has no zone at that index.
-    private func zoneFrame(at index: Int, on screen: NSScreen, layout: ZoneLayout) -> CGRect? {
-        let frames = zoneFrames(on: screen, layout: layout)
+    private func zoneFrame(at index: Int, on display: ScreenGeometry, layout: ZoneLayout) -> CGRect? {
+        let frames = zoneFrames(on: display, layout: layout)
 
         guard frames.indices.contains(index) else { return nil }
 
@@ -420,11 +425,11 @@ public final class HotKeyManager {
     /// Every zone of a layout resolved on a display, in CG screen coordinates.
     ///
     /// - Parameters:
-    ///   - screen: the display whose visible frame the zones divide.
+    ///   - display: the display whose visible frame the zones divide.
     ///   - layout: the layout to resolve.
     /// - Returns: one frame per zone, in the layout's order.
-    private func zoneFrames(on screen: NSScreen, layout: ZoneLayout) -> [CGRect] {
-        ZoneResolver.resolveAll(layout, in: screen.visibleFrame, spacing: spacingProvider())
+    private func zoneFrames(on display: ScreenGeometry, layout: ZoneLayout) -> [CGRect] {
+        ZoneResolver.resolveAll(layout, in: display.visibleFrame, spacing: spacingProvider())
             .map { CoordinateConverter.appKitToCG($0) }
     }
 }
