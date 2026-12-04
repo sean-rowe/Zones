@@ -201,8 +201,8 @@ final class WorkspaceProfileTests: XCTestCase {
     func testSavingNamesEachWindowByTheTitleAccessibilityReads() {
         let listed = open(Self.terminal, titled: "Build")
         let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
-        assignments.assign(window: listed, display: Self.display.identity, layoutID: layout.id, zoneIndex: 1,
-                           snappedRect: .zero)
+        assignments.assign(window: listed.retitled("Build"), display: Self.display.identity, layoutID: layout.id,
+                           zoneIndex: 1, snappedRect: .zero)
 
         let profile = makeActivator(assignments: assignments).captureCurrentWorkspace(named: "Work")
 
@@ -233,13 +233,13 @@ final class WorkspaceProfileTests: XCTestCase {
         XCTAssertEqual(movedIDs, [build.windowID], "the frontmost window was taken instead of the one titled Build")
     }
 
-    func testARestoredWindowIsRememberedAsTheDragPathNamesIt() {
+    func testARestoredWindowIsRememberedByTheTitleAccessibilityReads() {
         let listed = open(Self.terminal, titled: "Build")
         let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
 
         makeActivator(assignments: assignments).activate(makeProfile(placing: [Self.terminal]))
 
-        XCTAssertEqual(rememberedZones(of: listed, in: assignments), [0])
+        XCTAssertEqual(rememberedZones(of: listed.retitled("Build"), in: assignments), [0])
     }
 
     // MARK: - Which window each placement takes
@@ -547,7 +547,7 @@ final class WorkspaceProfileTests: XCTestCase {
     /// The zone memory a window is remembered in.
     ///
     /// - Parameters:
-    ///   - window: The window as listed.
+    ///   - window: The window, with its title resolved.
     ///   - assignments: Zone memory.
     /// - Returns: The zones, or nil when the window is not remembered.
     private func rememberedZones(of window: WindowInfo, in assignments: ZoneAssignmentStore) -> [Int]? {
@@ -644,11 +644,19 @@ private struct FixedWindows: WindowProvider {
 
     /// - Returns: The windows with the titles Accessibility reads.
     func listWindowsResolvingTitles() -> [WindowInfo] {
-        windows.map {
-            WindowInfo(windowID: $0.windowID, ownerPID: $0.ownerPID, ownerName: $0.ownerName,
-                       windowTitle: resolvedTitles[$0.windowID] ?? $0.windowTitle, bounds: $0.bounds,
-                       bundleIdentifier: $0.bundleIdentifier, layer: $0.layer, isOnScreen: $0.isOnScreen)
+        windows.map(resolvingTitle(of:))
+    }
+
+    /// Fills in a window's title from `resolvedTitles` when present.
+    ///
+    /// - Parameter window: The window as listed.
+    /// - Returns: The window with its resolved title, or unchanged.
+    func resolvingTitle(of window: WindowInfo) -> WindowInfo {
+        guard let title = resolvedTitles[window.windowID] else {
+            return window
         }
+
+        return window.retitled(title)
     }
 
     /// - Parameter pid: Unused.
