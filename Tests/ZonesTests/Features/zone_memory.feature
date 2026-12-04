@@ -32,5 +32,6 @@ Feature: Zone memory and restore
 
   Scenario: The setting off means a launching window is left alone
     Given the snap-on-launch setting is off
-    When an app launches
+    And an app's window was last in zone 3
+    When that app launches
     Then Zones does not move its window

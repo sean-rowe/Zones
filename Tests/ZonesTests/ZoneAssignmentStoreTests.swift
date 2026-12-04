@@ -26,6 +26,9 @@ final class ZoneAssignmentStoreTests: XCTestCase {
     }
 
     override func tearDown() {
+        // A write still queued would put the file back after it is removed.
+        store.waitForPendingWrites()
+
         if FileManager.default.fileExists(atPath: tempURL.path) {
             try? FileManager.default.removeItem(at: tempURL)
         }
@@ -65,6 +68,32 @@ final class ZoneAssignmentStoreTests: XCTestCase {
         XCTAssertEqual(restoredAssignment?.windowIdentity.windowTitle, "Piny Ridge Labs")
     }
 
+    func testAnAssignmentIsOnDiskOnceThePendingWritesAreDone() {
+        store.assign(window: testWindow, display: DisplayIdentity(key: "test-display-1", source: .uuid),
+                     layoutID: UUID(), zoneIndex: 1, snappedRect: CGRect(x: 0, y: 0, width: 960, height: 1080))
+
+        store.waitForPendingWrites()
+
+        XCTAssertEqual(ZoneAssignmentStore(fileURL: tempURL).assignment(for: testWindow)?.zoneIndex, 1)
+    }
+
+    func testTheControllerFinishesTheStoresPendingWrites() {
+        let center = NotificationCenter()
+        let controller = ZonesController(
+            permission: AccessibilityPermission(notificationCenter: center, trustProvider: { true }),
+            settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: center),
+            layouts: LayoutStore(storage: InMemorySettingsStorage()),
+            displays: DisplayObserver(sourceCenter: center, notificationCenter: center),
+            assignmentStore: store
+        )
+        store.assign(window: testWindow, display: DisplayIdentity(key: "test-display-1", source: .uuid),
+                     layoutID: UUID(), zoneIndex: 1, snappedRect: CGRect(x: 0, y: 0, width: 960, height: 1080))
+
+        controller.finishPendingWrites()
+
+        XCTAssertEqual(ZoneAssignmentStore(fileURL: tempURL).assignment(for: testWindow)?.zoneIndex, 1)
+    }
+
     func testDraggedOutsideWithoutSnappingDropsAssignment() {
         let display = DisplayIdentity(key: "test-display-1", source: .uuid)
         store.assign(
@@ -87,10 +116,10 @@ final class ZoneAssignmentStoreTests: XCTestCase {
         let screen = NSScreen.main ?? NSScreen.screens.first!
         let restorer = WindowRestorer(
             assignmentStore: store,
-            settings: Settings.shared,
-            layouts: LayoutStore.shared
+            settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter()),
+            layouts: LayoutStore(storage: InMemorySettingsStorage())
         )
-        restorer.screensProvider = { [screen] }
+        restorer.displaysProvider = { [ScreenGeometry(screen: screen)] }
 
         // Window far off-screen at x: 10000, y: 10000
         let offScreenWindow = WindowInfo(
@@ -104,7 +133,7 @@ final class ZoneAssignmentStoreTests: XCTestCase {
             isOnScreen: false
         )
 
-        XCTAssertTrue(restorer.isWindowOffScreen(window: offScreenWindow, screens: [screen]))
+        XCTAssertTrue(restorer.isWindowOffScreen(window: offScreenWindow, displays: [ScreenGeometry(screen: screen)]))
 
         var rescuedCG: CGRect?
         restorer.onWindowRescued = { _, target in
