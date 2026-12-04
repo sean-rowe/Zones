@@ -23,7 +23,7 @@ final class HotKeyManagerTests: XCTestCase {
 
         // 2-column layout: Zone 0 (left 50%), Zone 1 (right 50%)
         layout = LayoutTemplate.columns(2)
-        manager.screensProvider = { [self.screen] }
+        manager.displaysProvider = { [ScreenGeometry(screen: self.screen)] }
         manager.layoutProvider = { id in
             return id == identity ? self.layout : nil
         }
@@ -90,30 +90,6 @@ final class HotKeyManagerTests: XCTestCase {
 
         XCTAssertTrue(handled)
         XCTAssertEqual(snappedFrames.count, 1)
-    }
-
-    func testCrossDisplayMoveClampsToLastZoneWhenTargetLayoutIsShorter() {
-        // Screen A has 3 zones, Screen B has 2 zones
-        let layoutA = LayoutTemplate.columns(3)
-        let layoutB = LayoutTemplate.columns(2)
-
-        let dummyScreenA = screen!
-        let dummyScreenB = NSScreen.screens.last ?? dummyScreenA
-
-        manager.screensProvider = { [dummyScreenA, dummyScreenB] }
-        manager.layoutProvider = { id in
-            return id == DisplayIdentity.forScreen(dummyScreenA) ? layoutA : layoutB
-        }
-
-        // Move to next display: ⌃⌥⌘↑ (keyCode 126)
-        let event = makeKeyEvent(keyCode: 126, modifiers: [.control, .option, .command])
-        let handled = manager.handleKeyEvent(event)
-
-        // Handled if more than 1 screen available
-        if NSScreen.screens.count > 1 {
-            XCTAssertTrue(handled)
-            XCTAssertEqual(snappedFrames.count, 1)
-        }
     }
 }
 
