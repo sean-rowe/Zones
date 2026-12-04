@@ -52,6 +52,12 @@ public struct KeyCombo: Codable, Equatable, Sendable {
     /// How many UTF-16 units one key press is given room to produce.
     private static let translatedKeyCapacity = 4
 
+    /// What taking a chord another app uses costs, said after naming the app.
+    private static let appInFrontLosesIt = "While it is a Zones shortcut, the app in front won't receive it."
+
+    /// The modifiers of the fixed zone keys, ⌃⌥⌘1 to ⌃⌥⌘9.
+    private static let zoneKeyModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
+
     /// ⌘1 through ⌘9 switch tabs in Safari, Chrome, Terminal and Finder.
     private static let tabSwitchingKeyCodes: Set<UInt16> = [
         UInt16(kVK_ANSI_1), UInt16(kVK_ANSI_2), UInt16(kVK_ANSI_3),
@@ -192,16 +198,24 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         let flags = combo.nsModifierFlags.intersection(chordModifiers)
 
         if flags == .command && tabSwitchingKeyCodes.contains(combo.keyCode) {
-            return "This shortcut is commonly used for tab switching in browsers, Terminal, and Finder."
+            return "This shortcut is commonly used for tab switching in browsers, Terminal, and Finder. "
+                + appInFrontLosesIt
         }
 
         // ⌃Tab or ⌃⇧Tab (tab cycling in apps)
         if combo.keyCode == UInt16(kVK_Tab) && (flags == [.control] || flags == [.control, .shift]) {
-            return "This shortcut is commonly used for tab cycling in applications."
+            return "This shortcut is commonly used for tab cycling in applications. " + appInFrontLosesIt
         }
 
         if flags == .command && commonEditingKeyCodes.contains(combo.keyCode) {
-            return "This shortcut is a standard macOS system or application shortcut."
+            return "This shortcut is a standard macOS system or application shortcut. " + appInFrontLosesIt
+        }
+
+        // The digit keys with ⌃⌥⌘ are Zones' own: they move the front window
+        // to a zone, and a recorded shortcut answers first.
+        if flags == zoneKeyModifiers && tabSwitchingKeyCodes.contains(combo.keyCode) {
+            return "Zones uses this shortcut to move the front window to a zone. While it is assigned here, "
+                + "that zone has no shortcut."
         }
 
         return nil

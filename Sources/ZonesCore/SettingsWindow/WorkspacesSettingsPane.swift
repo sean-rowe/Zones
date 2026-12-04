@@ -31,6 +31,7 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
 
     private let store: WorkspaceProfileStore
     private let confirmShadowedChord: (KeyCombo, String) -> Bool
+    private let releaseFromActions: (KeyCombo) -> Void
     private let rowsStack = NSStackView()
     private let emptyNote = SettingsLayout.note(WorkspacesSettingsPane.emptyNoteText)
 
@@ -45,10 +46,14 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
     ///   - store: The saved workspaces.
     ///   - confirmShadowedChord: Asks whether to take a chord other apps
     ///     commonly own, given the chord and what it would shadow.
+    ///   - releaseFromActions: Clears a chord from any action that has it,
+    ///     once a workspace has taken it.
     init(store: WorkspaceProfileStore,
-         confirmShadowedChord: @escaping (KeyCombo, String) -> Bool = ShortcutsSettingsPane.askToShadow) {
+         confirmShadowedChord: @escaping (KeyCombo, String) -> Bool = ShortcutsSettingsPane.askToShadow,
+         releaseFromActions: @escaping (KeyCombo) -> Void = { _ in }) {
         self.store = store
         self.confirmShadowedChord = confirmShadowedChord
+        self.releaseFromActions = releaseFromActions
         super.init(frame: .zero)
 
         rowsStack.orientation = .vertical
@@ -180,6 +185,13 @@ final class WorkspacesSettingsPane: NSView, SettingsPane {
         }
         recorder.onKeyComboChanged = { [weak self] combo in
             self?.edit(id) { $0.shortcut = combo }
+
+            // One chord does one thing: take it from the other workspaces and
+            // the actions, which the hot keys would otherwise answer first.
+            if !combo.isEmpty {
+                self?.store.releaseShortcut(combo, keeping: id)
+                self?.releaseFromActions(combo)
+            }
         }
 
         let launchCheckbox = NSButton(checkboxWithTitle: Self.launchCheckboxTitle, target: self,

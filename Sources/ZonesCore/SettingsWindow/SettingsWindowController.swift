@@ -5,7 +5,7 @@ import AppKit
 /// Built on first use and kept, so it reopens where the user left it. Every
 /// pane re-reads the settings each time the window is shown, because they may
 /// have changed while it was closed.
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     /// The window's size when first opened: wide enough for the widest tab
     /// (Workspaces, with room for a scroller), so switching tabs never
     /// resizes it.
@@ -45,6 +45,7 @@ final class SettingsWindowController: NSWindowController {
             tabView.addTabViewItem(item)
         }
 
+        tabView.delegate = self
         window.contentView = tabView
     }
 
@@ -56,8 +57,10 @@ final class SettingsWindowController: NSWindowController {
     convenience init(settings: Settings, workspaces: WorkspaceProfileStore) {
         self.init(panes: [
             GeneralSettingsPane(settings: settings),
-            ShortcutsSettingsPane(settings: settings),
-            WorkspacesSettingsPane(store: workspaces),
+            ShortcutsSettingsPane(settings: settings,
+                                  releaseFromWorkspaces: { workspaces.releaseShortcut($0) }),
+            WorkspacesSettingsPane(store: workspaces,
+                                   releaseFromActions: { combo in settings.update { $0.shortcuts.release(combo) } }),
             ExcludedAppsSettingsPane(settings: settings),
         ])
     }
@@ -77,5 +80,15 @@ final class SettingsWindowController: NSWindowController {
         panes.forEach { $0.reloadFromSettings() }
         NSApplication.shared.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Refreshes a pane as its tab comes forward: another tab may have
+    /// changed what it shows, as when a workspace takes an action's shortcut.
+    ///
+    /// - Parameters:
+    ///   - tabView: The window's tabs.
+    ///   - tabViewItem: The tab now showing.
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        (tabViewItem?.view as? SettingsPane)?.reloadFromSettings()
     }
 }

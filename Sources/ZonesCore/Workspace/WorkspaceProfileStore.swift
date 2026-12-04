@@ -72,6 +72,24 @@ public final class WorkspaceProfileStore {
         persist()
     }
 
+    /// Clears a chord from every profile that has it, except one, so one
+    /// chord restores one workspace.
+    ///
+    /// - Parameters:
+    ///   - combo: The chord; `.empty` clears nothing.
+    ///   - keeper: The profile allowed to keep it, if any.
+    public func releaseShortcut(_ combo: KeyCombo, keeping keeper: UUID? = nil) {
+        guard !combo.isEmpty, profiles.contains(where: { $0.id != keeper && $0.shortcut == combo }) else {
+            return
+        }
+
+        for index in profiles.indices where profiles[index].id != keeper && profiles[index].shortcut == combo {
+            profiles[index].shortcut = .empty
+        }
+
+        persist()
+    }
+
     /// Forgets a profile.
     ///
     /// - Parameter id: The profile's identity.
