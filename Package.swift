@@ -13,7 +13,7 @@ let package = Package(
 
         // The trial clock, license activation and trial reminders, shared
         // with Tack.
-        .package(url: "git@github.com:sean-rowe/PinyridgeKit.git", from: "0.1.0"),
+        .package(url: "https://github.com/sean-rowe/PinyridgeKit.git", from: "0.1.0"),
     ],
     targets: [
         .target(
