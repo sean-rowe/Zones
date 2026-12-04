@@ -5,7 +5,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller: ZonesController
 
     /// Seam: offers the move to /Applications and says whether the app moved.
-    var offerMove: () -> Bool = { MoveToApplications.offerMoveIfNeeded() }
+    /// The closure it is given runs if the moved copy then fails to start.
+    var offerMove: (@escaping () -> Void) -> Bool = { onRelaunchFailed in
+        MoveToApplications.offerMoveIfNeeded(onRelaunchFailed: onRelaunchFailed)
+    }
+
+    /// Seam: starts the app's work. The controller's `start()` by default.
+    lazy var startApp: () -> Void = { [controller] in controller.start() }
 
     /// Hold the controller that does the app's actual work.
     ///
@@ -32,10 +38,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // is launching and this one quits as soon as it is up. Starting here
         // put a second icon in the menu bar and could ask for Accessibility
         // from the very path that was being left.
-        guard !offerMove() else {
+        //
+        // If the installed copy fails to launch, this one is all the user
+        // has, so it starts after all.
+        let hasMoved = offerMove { [weak self] in
+            self?.startApp()
+        }
+
+        guard !hasMoved else {
             return
         }
 
-        controller.start()
+        startApp()
     }
 }

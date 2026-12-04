@@ -194,16 +194,14 @@ final class ZoneAssignmentStoreTests: XCTestCase {
     }
 
     func testAFileThatIsNotAssignmentsReportsFailureAndKeepsMemory() throws {
-        store.assign(window: testWindow,
-                     display: DisplayIdentity(key: "test-display-1", source: .uuid),
-                     layoutID: UUID(),
-                     zoneIndex: 2,
-                     snappedRect: .zero)
-        try store.saveSynchronously()
+        // Written straight to disk: assigning through the store queues a save
+        // that could land after the corrupt bytes and replace them.
+        try writeStored([storedAssignment(zoneIndex: 2, zoneIndices: [2])])
+        let loaded = ZoneAssignmentStore(fileURL: tempURL)
         try Data("not json".utf8).write(to: tempURL)
 
-        XCTAssertFalse(store.load())
-        XCTAssertEqual(store.assignment(for: testWindow)?.zoneIndex, 2)
+        XCTAssertFalse(loaded.load())
+        XCTAssertEqual(loaded.assignment(for: testWindow)?.zoneIndex, 2)
     }
 
     func testAMissingFileIsNotAFailure() {

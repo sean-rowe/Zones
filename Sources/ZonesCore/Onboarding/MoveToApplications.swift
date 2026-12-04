@@ -93,11 +93,16 @@ public enum MoveToApplications {
     /// Declining must leave the app running exactly where it is — never quit.
     /// A user who says "no" wants to keep using the app, not lose it.
     ///
-    /// - Parameter bundleURL: The bundle to move; the running one by default.
+    /// - Parameters:
+    ///   - bundleURL: The bundle to move; the running one by default.
+    ///   - onRelaunchFailed: Called on the main thread when the bundle was
+    ///     moved but the installed copy did not start, so this copy is the
+    ///     only one running and has to carry on.
     /// - Returns: Whether the bundle was moved. False when no move was
     ///   needed, the user declined, or the move failed.
     @discardableResult
-    public static func offerMoveIfNeeded(bundleURL: URL = Bundle.main.bundleURL) -> Bool {
+    public static func offerMoveIfNeeded(bundleURL: URL = Bundle.main.bundleURL,
+                                         onRelaunchFailed: @escaping () -> Void = {}) -> Bool {
         guard shouldOfferMove(from: bundleURL) else {
             return false
         }
@@ -121,17 +126,20 @@ public enum MoveToApplications {
             return false
         }
 
-        return move(from: bundleURL)
+        return move(from: bundleURL, onRelaunchFailed: onRelaunchFailed)
     }
 
     /// Install the bundle in /Applications and relaunch from there.
     ///
     /// - Parameters:
     ///   - bundleURL: The bundle to install.
+    ///   - onRelaunchFailed: Called when the installed copy did not start.
     ///   - fileManager: The filesystem to work through.
     /// - Returns: Whether the bundle is now installed. On failure the user
     ///   has been told and nothing is left behind.
-    private static func move(from bundleURL: URL, fileManager: FileManager = .default) -> Bool {
+    private static func move(from bundleURL: URL,
+                             onRelaunchFailed: @escaping () -> Void,
+                             fileManager: FileManager = .default) -> Bool {
         let bundleName = bundleURL.lastPathComponent
         let destination = Paths.applicationsDirectory.appendingPathComponent(bundleName)
 
@@ -152,7 +160,7 @@ public enum MoveToApplications {
             return false
         }
 
-        relaunch(at: destination)
+        relaunch(at: destination, onFailure: onRelaunchFailed)
 
         return true
     }
@@ -206,8 +214,10 @@ public enum MoveToApplications {
     /// Terminating regardless of the result would quit the running app even
     /// when the relaunch failed, leaving the user with nothing running.
     ///
-    /// - Parameter url: The installed bundle to launch.
-    private static func relaunch(at url: URL) {
+    /// - Parameters:
+    ///   - url: The installed bundle to launch.
+    ///   - onFailure: Called on the main thread when the launch failed.
+    private static func relaunch(at url: URL, onFailure: @escaping () -> Void) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
 
@@ -215,7 +225,7 @@ public enum MoveToApplications {
             let failure = application == nil || error != nil ? String(describing: error) : nil
 
             DispatchQueue.main.async {
-                finishRelaunch(failure: failure)
+                finishRelaunch(failure: failure, onFailure: onFailure)
             }
         }
     }
@@ -224,19 +234,29 @@ public enum MoveToApplications {
     ///
     /// Runs on the main thread: it shows an alert or terminates the app.
     ///
-    /// - Parameter failure: Why the installed copy did not launch, or nil
-    ///   when it did.
-    private static func finishRelaunch(failure: String?) {
+    /// A failed launch leaves this copy as the only one running, so the
+    /// caller is told and can start the work it had held back.
+    ///
+    /// - Parameters:
+    ///   - failure: Why the installed copy did not launch, or nil when it did.
+    ///   - onFailure: Called after the user has been told the launch failed.
+    ///   - report: Seam: shows the failure to the user.
+    ///   - terminate: Seam: quits this copy.
+    static func finishRelaunch(failure: String?,
+                               onFailure: () -> Void,
+                               report: (String, String) -> Void = reportFailure,
+                               terminate: () -> Void = { NSApp.terminate(nil) }) {
         if let failure {
             ZonesLog.error(logPrefix, "relaunch from /Applications failed: \(failure)")
-            reportFailure("Zones was moved but could not restart",
-                          "Zones is now in your Applications folder. "
-                          + "Quit this copy and open it from there.")
+            report("Zones was moved but could not restart",
+                   "Zones is now in your Applications folder. "
+                   + "This copy keeps running until you quit it.")
+            onFailure()
 
             return
         }
 
-        NSApp.terminate(nil)
+        terminate()
     }
 
     /// Tell the user something went wrong, in front of whatever they are doing.
@@ -244,7 +264,7 @@ public enum MoveToApplications {
     /// - Parameters:
     ///   - message: The alert's headline.
     ///   - detail: What the user can do about it.
-    private static func reportFailure(_ message: String, _ detail: String) {
+    static func reportFailure(_ message: String, _ detail: String) {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = detail

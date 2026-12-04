@@ -46,7 +46,7 @@ final class DragEventTapTests: XCTestCase {
         XCTAssertFalse(tap.isRunning)
     }
 
-    func testAMonitorHearsLostEventsThroughItsTap() {
+    func testAMonitorHearsLostEventsThroughItsTap() throws {
         let monitor = DragMonitor()
         let window = WindowInfo(
             windowID: 7,
@@ -66,7 +66,8 @@ final class DragEventTapTests: XCTestCase {
 
         monitor.handleMouseDown(at: CGPoint(x: 50, y: 10))
         monitor.handleMouseDragged(at: CGPoint(x: 90, y: 60), flags: [])
-        monitor.abandonDragAfterLostEvents()
+        let notice = try XCTUnwrap(CGEvent(source: nil))
+        monitor.eventTap.receive(type: .tapDisabledByTimeout, event: notice)
 
         XCTAssertEqual(cancelCount, 1)
     }

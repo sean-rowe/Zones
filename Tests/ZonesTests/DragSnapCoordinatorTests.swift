@@ -63,8 +63,12 @@ final class DragSnapCoordinatorTests: XCTestCase {
     }
 
     override func tearDown() {
-        overlay.hide()
-        try? FileManager.default.removeItem(at: storageURL)
+        overlay?.hide()
+
+        if let storageURL {
+            try? FileManager.default.removeItem(at: storageURL)
+        }
+
         super.tearDown()
     }
 

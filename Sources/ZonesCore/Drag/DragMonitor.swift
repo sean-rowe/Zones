@@ -86,7 +86,9 @@ public final class DragMonitor {
     public var isFullScreenSpace: (WindowInfo) -> Bool? = DragMonitor.accessibilityFullScreenState
 
     // State
-    private let eventTap = DragEventTap(eventTypes: Constants.tappedEventTypes)
+    /// The tap that feeds this monitor. Internal so a test can send it a
+    /// "tap disabled" notice the way the system would.
+    let eventTap = DragEventTap(eventTypes: Constants.tappedEventTypes)
     private var isDragging = false
     private var isPotentialDrag = false
     private var draggedWindow: WindowInfo?
