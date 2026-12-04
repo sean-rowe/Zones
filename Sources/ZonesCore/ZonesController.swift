@@ -111,6 +111,30 @@ public final class ZonesController {
         self.dragSnapCoordinator = DragSnapCoordinator(dependencies: dragParts) {
             Self.assignedLayouts(in: layouts)
         }
+
+        readSettingsFromOneStore()
+    }
+
+    /// Points every part that reads the settings at this controller's store,
+    /// so what the Settings window saves is what dragging, the overlay and
+    /// the shortcuts use. Each part reads on use, so a change takes effect
+    /// without relaunching.
+    private func readSettingsFromOneStore() {
+        dragMonitor.settingsProvider = { [settings] in
+            settings.current
+        }
+
+        overlayManager.settingsProvider = { [settings] in
+            settings.current
+        }
+
+        hotKeyManager.shortcutsProvider = { [settings] in
+            settings.current.shortcuts
+        }
+
+        hotKeyManager.spacingProvider = { [settings] in
+            ZoneSpacing(settings: settings.current)
+        }
     }
 
     /// A controller with its own drag, overlay, snapping and shortcut parts.
@@ -350,10 +374,6 @@ public final class ZonesController {
 
         hotKeyManager.onOpenEditor = { [weak self] in
             self?.openEditor()
-        }
-
-        hotKeyManager.shortcutsProvider = { [weak self] in
-            self?.settings.current.shortcuts ?? .defaults
         }
 
         hotKeyManager.start()
