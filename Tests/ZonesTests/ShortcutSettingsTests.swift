@@ -85,6 +85,29 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertEqual(pane.recorders[.openEditor]?.keyCombo, ZoneShortcuts.defaults[.openEditor])
     }
 
+    func testTakingAnotherActionsShortcutClearsItThere() throws {
+        let taken = ZoneShortcuts.defaults[.nextZone]
+        let pane = makePane()
+
+        record(taken, in: try XCTUnwrap(pane.recorders[.previousZone]))
+
+        XCTAssertEqual(settings.current.shortcuts[.previousZone], taken)
+        XCTAssertEqual(settings.current.shortcuts[.nextZone], .empty, "one chord would do two things")
+        XCTAssertEqual(pane.recorders[.nextZone]?.keyCombo, .empty, "the row it was taken from still shows it")
+    }
+
+    func testRestoreDefaultsEndsARecordingInProgress() throws {
+        let pane = makePane()
+        let recorder = try XCTUnwrap(pane.recorders[.openEditor])
+        let button = pane.restoreDefaultsButton
+
+        recorder.startRecording()
+        defer { recorder.stopRecording() }
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
+
+        XCTAssertFalse(recorder.isRecording, "the field would take the next chord typed over the default")
+    }
+
     func testEachShortcutSitsOnTheLineOfItsLabel() throws {
         let pane = makePane()
         pane.frame = NSRect(origin: .zero, size: Self.paneSize)
@@ -146,6 +169,31 @@ final class ShortcutSettingsTests: XCTestCase {
 
         XCTAssertEqual(loaded[.nextZone], Self.controlOptionE)
         XCTAssertEqual(loaded[.openEditor], ZoneShortcuts.defaults[.openEditor])
+    }
+
+    func testAnActionLeftOutOfATableStaysClearedAfterSaving() throws {
+        let shortcuts = ZoneShortcuts(byAction: [.nextZone: Self.controlOptionE])
+
+        let reloaded = try JSONDecoder().decode(ZoneShortcuts.self, from: JSONEncoder().encode(shortcuts))
+
+        XCTAssertEqual(reloaded[.openEditor], .empty)
+        XCTAssertEqual(reloaded, shortcuts)
+    }
+
+    func testTablesGivingTheSameShortcutsAreEqual() {
+        XCTAssertEqual(ZoneShortcuts(byAction: [:]), ZoneShortcuts(byAction: [.openEditor: .empty]))
+    }
+
+    func testAnArrowShortcutIsAMenuKeyEquivalent() {
+        let combo = KeyCombo(keyCode: UInt16(kVK_RightArrow),
+                             modifierFlags: NSEvent.ModifierFlags([.control, .option]).rawValue)
+
+        XCTAssertEqual(combo.menuKeyEquivalent, String(Character(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!)))
+        XCTAssertEqual(combo.menuKeyEquivalentModifiers, [.control, .option])
+    }
+
+    func testNoShortcutIsNoMenuKeyEquivalent() {
+        XCTAssertNil(KeyCombo.empty.menuKeyEquivalent)
     }
 
     func testShortcutsSurviveARoundTrip() throws {

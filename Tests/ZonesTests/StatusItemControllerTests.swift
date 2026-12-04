@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Carbon.HIToolbox
 @testable import ZonesCore
 
 /// The menu bar icon's menu and click routing, without a real status item.
@@ -7,6 +8,7 @@ final class StatusItemControllerTests: XCTestCase {
     private var opened: [String] = []
     private var statusTitle = "Zones is active"
     private var trialLine: String?
+    private var editorShortcut = ZoneShortcuts.defaults[.openEditor]
 
     private func makeController() -> StatusItemController {
         let actions = StatusItemController.Actions(
@@ -16,7 +18,8 @@ final class StatusItemControllerTests: XCTestCase {
             openCheckout: { [unowned self] in self.opened.append("checkout") },
             openSettings: { [unowned self] in self.opened.append("settings") },
             checkForUpdates: { [unowned self] in self.opened.append("updates") },
-            showAbout: { [unowned self] in self.opened.append("about") }
+            showAbout: { [unowned self] in self.opened.append("about") },
+            editorShortcut: { [unowned self] in self.editorShortcut }
         )
 
         return StatusItemController(actions: actions)
@@ -109,6 +112,28 @@ final class StatusItemControllerTests: XCTestCase {
 
         let settings = controller.menu.items.first { $0.title.hasPrefix("Settings") }
         XCTAssertEqual(settings?.keyEquivalent, ",")
+    }
+
+    func testEditLayoutShowsTheShortcutSetInSettings() throws {
+        editorShortcut = KeyCombo(keyCode: UInt16(kVK_RightArrow),
+                                  modifierFlags: NSEvent.ModifierFlags([.control, .option]).rawValue)
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let edit = try XCTUnwrap(controller.menu.items.first { $0.title.hasPrefix("Edit Layout") })
+
+        XCTAssertEqual(edit.keyEquivalent, editorShortcut.menuKeyEquivalent)
+        XCTAssertEqual(edit.keyEquivalentModifierMask, [.control, .option])
+    }
+
+    func testEditLayoutShowsNoShortcutOnceItIsCleared() throws {
+        editorShortcut = .empty
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let edit = try XCTUnwrap(controller.menu.items.first { $0.title.hasPrefix("Edit Layout") })
+
+        XCTAssertEqual(edit.keyEquivalent, "")
     }
 
     func testAPlainClickOpensTheEditorAndASecondaryClickTheMenu() {

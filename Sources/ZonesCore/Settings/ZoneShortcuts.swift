@@ -47,10 +47,14 @@ public struct ZoneShortcuts: Codable, Equatable, Sendable {
 
     /// Shortcuts from a table.
     ///
+    /// Every action is stored, with `.empty` for one left out, so that
+    /// saving and loading keeps it cleared rather than bringing its default
+    /// back, and two tables that give the same shortcuts are equal.
+    ///
     /// - Parameter byAction: Each action's shortcut. An action left out has
     ///   none.
     public init(byAction: [ZoneShortcutAction: KeyCombo]) {
-        self.byAction = byAction
+        self.byAction = Dictionary(uniqueKeysWithValues: ZoneShortcutAction.allCases.map { ($0, byAction[$0] ?? .empty) })
     }
 
     /// One action's shortcut.
@@ -64,6 +68,26 @@ public struct ZoneShortcuts: Codable, Equatable, Sendable {
         set {
             byAction[action] = newValue
         }
+    }
+
+    /// Gives an action a shortcut, taking it from any other action that has
+    /// it: one chord can only do one thing.
+    ///
+    /// - Parameters:
+    ///   - combo: The shortcut, or `.empty` to clear the action's.
+    ///   - action: The action.
+    /// - Returns: The actions the shortcut was taken from.
+    @discardableResult
+    public mutating func assign(_ combo: KeyCombo, to action: ZoneShortcutAction) -> [ZoneShortcutAction] {
+        let previousOwners = combo.isEmpty ? [] : ZoneShortcutAction.allCases.filter { $0 != action && self[$0] == combo }
+
+        for owner in previousOwners {
+            self[owner] = .empty
+        }
+
+        self[action] = combo
+
+        return previousOwners
     }
 
     /// The action a key event is the shortcut of.

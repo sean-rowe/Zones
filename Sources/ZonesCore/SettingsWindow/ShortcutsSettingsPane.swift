@@ -49,11 +49,14 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
         nil
     }
 
-    /// Sets every recorder from the current settings.
+    /// Sets every recorder from the current settings, ending any recording:
+    /// a field still recording would show its prompt over the new value and
+    /// take the next chord typed.
     func reloadFromSettings() {
         let shortcuts = settings.current.shortcuts
 
         for (action, recorder) in recorders {
+            recorder.stopRecording()
             recorder.keyCombo = shortcuts[action]
         }
     }
@@ -74,7 +77,10 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
                 confirmShadowedChord(combo, warning)
             }
             recorder.onKeyComboChanged = { [weak self] combo in
-                self?.settings.update { $0.shortcuts[action] = combo }
+                self?.settings.update { $0.shortcuts.assign(combo, to: action) }
+
+                // An action whose shortcut was just taken shows it cleared.
+                self?.reloadFromSettings()
             }
         }
 
@@ -90,7 +96,8 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
         }
 
         SettingsLayout.fill(self, with: [SettingsLayout.header("Keyboard Shortcuts")] + rows + [
-            SettingsLayout.note("Click a shortcut, then type the new one. Delete clears it; Escape keeps it."),
+            SettingsLayout.note("Click a shortcut, then type the new one. Delete clears it; Escape keeps it. "
+                + "A shortcut another action has moves to this one."),
             SettingsLayout.sectionGap(),
             SettingsLayout.header("Zones 1–9"),
             SettingsLayout.note("⌃⌥⌘1 to ⌃⌥⌘9 move the front window to that zone of its display's layout."),

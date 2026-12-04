@@ -53,7 +53,8 @@ public final class ShortcutRecorderView: NSView {
     /// no handler the chord is recorded.
     public var confirmShadowedChord: ((KeyCombo, String) -> Bool)?
 
-    private var isRecording = false
+    /// Whether the field is waiting for a chord.
+    public private(set) var isRecording = false
     private var localMonitor: Any?
     private var windowObserver: NSObjectProtocol?
 

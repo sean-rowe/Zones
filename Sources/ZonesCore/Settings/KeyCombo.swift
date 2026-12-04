@@ -74,6 +74,20 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         UInt16(kVK_ANSI_9): "9",
     ]
 
+    /// The characters a menu item's key equivalent uses for keys that type
+    /// nothing printable.
+    private static let menuKeyCharacters: [UInt16: String] = [
+        UInt16(kVK_Return): "\r",
+        UInt16(kVK_Tab): "\t",
+        UInt16(kVK_Space): " ",
+        UInt16(kVK_Delete): String(UnicodeScalar(UInt8(NSBackspaceCharacter))),
+        UInt16(kVK_Escape): String(UnicodeScalar(UInt8(kEscapeCharCode))),
+        UInt16(kVK_LeftArrow): functionKeyCharacter(NSLeftArrowFunctionKey),
+        UInt16(kVK_RightArrow): functionKeyCharacter(NSRightArrowFunctionKey),
+        UInt16(kVK_DownArrow): functionKeyCharacter(NSDownArrowFunctionKey),
+        UInt16(kVK_UpArrow): functionKeyCharacter(NSUpArrowFunctionKey),
+    ]
+
     /// The symbol shown for each modifier, in the order macOS menus list them.
     private static let modifierSymbols: [(flag: NSEvent.ModifierFlags, symbol: String)] = [
         (.control, "⌃"),
@@ -134,6 +148,32 @@ public struct KeyCombo: Codable, Equatable, Sendable {
         return nil
     }
 
+    /// The chord as a menu item's key equivalent: the character its key
+    /// types with no modifiers held.
+    ///
+    /// The modifiers go in `menuKeyEquivalentModifiers`; an uppercase letter
+    /// here would add Shift, so letters are lowercase.
+    public var menuKeyEquivalent: String? {
+        guard !isEmpty else {
+            return nil
+        }
+
+        return Self.menuKeyCharacters[keyCode] ?? Self.layoutCharacter(for: keyCode)?.lowercased()
+    }
+
+    /// The chord's modifiers as a menu item's key equivalent mask.
+    public var menuKeyEquivalentModifiers: NSEvent.ModifierFlags {
+        nsModifierFlags.intersection(Self.chordModifiers)
+    }
+
+    /// The character AppKit uses for a function key, such as an arrow.
+    ///
+    /// - Parameter functionKey: One of the `NS…FunctionKey` constants.
+    /// - Returns: The key as a one-character string.
+    private static func functionKeyCharacter(_ functionKey: Int) -> String {
+        String(Character(UnicodeScalar(UInt16(functionKey))!))
+    }
+
     /// Human-readable string (e.g. "⌃⌥⌘1")
     public var displayString: String {
         guard !isEmpty else {
@@ -156,16 +196,16 @@ public struct KeyCombo: Codable, Equatable, Sendable {
             return fixedName
         }
 
-        return layoutKeyName(for: keyCode) ?? unknownKeyName
+        return layoutCharacter(for: keyCode)?.uppercased() ?? unknownKeyName
     }
 
     /// Ask the current keyboard layout what character a key produces.
     ///
     /// - Parameter keyCode: The virtual key code to translate.
-    /// - Returns: The key's character, uppercased as key caps are printed, or
-    ///   nil when the current input source has no Unicode layout (some input
-    ///   methods do not) or the key produces nothing.
-    private static func layoutKeyName(for keyCode: UInt16) -> String? {
+    /// - Returns: The key's character with no modifiers held, or nil when the
+    ///   current input source has no Unicode layout (some input methods do
+    ///   not) or the key produces nothing.
+    private static func layoutCharacter(for keyCode: UInt16) -> String? {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let layoutProperty = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
             return nil
@@ -206,6 +246,6 @@ public struct KeyCombo: Codable, Equatable, Sendable {
             return nil
         }
 
-        return String(utf16CodeUnits: characters, count: length).uppercased()
+        return String(utf16CodeUnits: characters, count: length)
     }
 }

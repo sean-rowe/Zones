@@ -292,7 +292,8 @@ public final class ZonesController {
             openCheckout: { [weak self] in self?.openCheckout() },
             openSettings: { [weak self] in self?.openSettings() },
             checkForUpdates: { [weak self] in self?.checkForUpdates() },
-            showAbout: { [weak self] in self?.showAbout() }
+            showAbout: { [weak self] in self?.showAbout() },
+            editorShortcut: { [settings] in settings.current.shortcuts[.openEditor] }
         )
     }
 
