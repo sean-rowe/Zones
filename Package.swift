@@ -8,15 +8,19 @@ let package = Package(
         .library(name: "ZonesCore", targets: ["ZonesCore"]),
     ],
     dependencies: [
-        // The one external dependency: auto-update. Everything else is system
-        // frameworks.
+        // Auto-update. Everything else in the app itself is system frameworks.
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+
+        // The trial clock, license activation and trial reminders, shared
+        // with Tack.
+        .package(url: "git@github.com:sean-rowe/PinyridgeKit.git", from: "0.1.0"),
     ],
     targets: [
         .target(
             name: "ZonesCore",
             dependencies: [
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "PinyridgeLicensing", package: "PinyridgeKit"),
             ],
             path: "Sources/ZonesCore",
             linkerSettings: [

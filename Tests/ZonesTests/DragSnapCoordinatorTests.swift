@@ -1,12 +1,13 @@
 import XCTest
 import AppKit
+import PinyridgeLicensing
 @testable import ZonesCore
 
 /// A drag's journey from the monitor to the overlay, gated by the trial.
 final class DragSnapCoordinatorTests: XCTestCase {
     private var monitor: DragMonitor!
     private var overlay: ZoneOverlayManager!
-    private var trial: TrialManager!
+    private var licensing: LicensingFixture!
     private var notice: TrialExpiredNotice!
     private var assignments: ZoneAssignmentStore!
     private var coordinator: DragSnapCoordinator!
@@ -41,8 +42,7 @@ final class DragSnapCoordinatorTests: XCTestCase {
         overlay = ZoneOverlayManager()
         overlay.screensProvider = { [screen] }
         overlay.appWindowsProvider = { [] }
-        trial = TrialManager()
-        trial.isLicensed = { true }
+        licensing = try LicensingFixture()
         notice = TrialExpiredNotice()
         notice.present = { [unowned self] _ in self.bannerCount += 1 }
         assignments = ZoneAssignmentStore(fileURL: storageURL)
@@ -54,7 +54,7 @@ final class DragSnapCoordinatorTests: XCTestCase {
             snapper: WindowSnapper(),
             assignmentStore: assignments,
             layouts: LayoutStore(storage: InMemorySettingsStorage()),
-            trialManager: trial,
+            trialManager: licensing.licensing.trialManager,
             trialExpiredNotice: notice
         )
 
@@ -64,6 +64,7 @@ final class DragSnapCoordinatorTests: XCTestCase {
 
     override func tearDown() {
         overlay?.hide()
+        licensing?.tearDown()
 
         if let storageURL {
             try? FileManager.default.removeItem(at: storageURL)
@@ -111,10 +112,7 @@ final class DragSnapCoordinatorTests: XCTestCase {
     }
 
     func testAnExpiredTrialShowsNoZonesAndSaysWhyOncePerDrag() throws {
-        trial.isLicensed = { false }
-        trial.isDevelopmentBuild = { false }
-        trial.readKeychainAnchor = { Date.distantPast }
-        trial.writeKeychainAnchor = { _ in }
+        licensing.keychainAnchor = Date.distantPast
         let point = try pointOnFirstScreen()
 
         monitor.onDragStarted?(window, point)

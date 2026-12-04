@@ -1,3 +1,4 @@
+import PinyridgeLicensing
 import XCTest
 @testable import ZonesCore
 
@@ -14,8 +15,15 @@ final class ZonesControllerMenuTests: XCTestCase {
     /// has to hold it deliberately or it is asserting against a dead object.
     private var retained: ZonesController?
 
+    /// The addresses the controller asked to have opened, in order.
+    private var openedURLs: [URL] = []
+
+    /// Where Zones is bought.
+    private static let checkoutAddress = "https://zones.pinyridgelabs.com/#pricing"
+
     override func tearDown() {
         retained = nil
+        openedURLs = []
         super.tearDown()
     }
 
@@ -31,6 +39,39 @@ final class ZonesControllerMenuTests: XCTestCase {
         )
         retained = controller
         return controller
+    }
+
+    /// A controller whose licensing is scripted, with a record of every
+    /// address it would have opened in a browser.
+    ///
+    /// - Parameter fixture: The scripted licensing to hand the controller.
+    /// - Returns: The controller, held for the rest of the test.
+    private func controller(licensedBy fixture: LicensingFixture) -> ZonesController {
+        let center = NotificationCenter()
+
+        let controller = ZonesController(
+            permission: AccessibilityPermission(notificationCenter: center, trustProvider: { true }),
+            settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: center),
+            layouts: LayoutStore(storage: InMemorySettingsStorage()),
+            displays: DisplayObserver(sourceCenter: center, notificationCenter: center),
+            licensing: fixture.licensing
+        )
+
+        controller.openURL = { [unowned self] in self.openedURLs.append($0) }
+        retained = controller
+
+        return controller
+    }
+
+    /// Makes scripted licensing and removes its defaults when the test ends.
+    ///
+    /// - Returns: The fixture.
+    /// - Throws: When the defaults suite cannot be created.
+    private func makeLicensing() throws -> LicensingFixture {
+        let fixture = try LicensingFixture()
+        addTeardownBlock { fixture.tearDown() }
+
+        return fixture
     }
 
     func testTheMenuOffersTheEditorAndQuit() {
@@ -113,5 +154,50 @@ extension ZonesControllerMenuTests {
         let result = clicks(type: .leftMouseUp, modifiers: [.control])
         XCTAssertEqual(result.editor, 0)
         XCTAssertEqual(result.menu, 1)
+    }
+}
+
+extension ZonesControllerMenuTests {
+    /// The menu's trial line comes from the trial clock the controller was given.
+    func testTheMenuCarriesTheTrialLineOfTheGivenLicensing() throws {
+        let fixture = try makeLicensing()
+        let titles = controller(licensedBy: fixture).menuForTesting().items.map(\.title)
+
+        XCTAssertTrue(titles.contains("Trial: 14 days left"), "no trial line; have \(titles)")
+    }
+
+    /// A licensed install has nothing to say about a trial.
+    func testALicensedInstallShowsNoTrialLine() throws {
+        let fixture = try makeLicensing()
+        fixture.activation = LicenseStore.Activation(key: "ZONE-ABCD-EF23-4567", instanceID: "inst_1")
+        let titles = controller(licensedBy: fixture).menuForTesting().items.map(\.title)
+
+        XCTAssertFalse(titles.contains { $0.hasPrefix("Trial") }, "a licensed menu must not mention a trial")
+    }
+
+    /// Choosing the trial line opens the page where Zones is bought.
+    func testChoosingTheTrialLineOpensCheckout() throws {
+        let fixture = try makeLicensing()
+        let menu = controller(licensedBy: fixture).menuForTesting()
+        let item = try XCTUnwrap(menu.items.first { $0.title.hasPrefix("Trial") })
+        let action = try XCTUnwrap(item.action)
+
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(openedURLs.map(\.absoluteString), [Self.checkoutAddress])
+    }
+
+    /// A click on a delivered trial reminder opens checkout; a click on any
+    /// other notification does not.
+    func testClickingATrialReminderOpensCheckout() throws {
+        let fixture = try makeLicensing()
+        let zones = controller(licensedBy: fixture)
+        zones.prepareTrialReminders()
+        let delegate = try XCTUnwrap(fixture.licensing.reminder.delegate)
+
+        XCTAssertFalse(delegate.respond(toNotificationIdentifier: "com.example.other.trial-3"))
+        XCTAssertEqual(openedURLs, [])
+
+        XCTAssertTrue(delegate.respond(toNotificationIdentifier: "com.pinyridgelabs.Zones.trial-3"))
+        XCTAssertEqual(openedURLs.map(\.absoluteString), [Self.checkoutAddress])
     }
 }
