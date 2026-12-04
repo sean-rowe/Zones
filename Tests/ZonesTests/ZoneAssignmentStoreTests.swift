@@ -87,10 +87,10 @@ final class ZoneAssignmentStoreTests: XCTestCase {
         let screen = NSScreen.main ?? NSScreen.screens.first!
         let restorer = WindowRestorer(
             assignmentStore: store,
-            settings: Settings.shared,
-            layouts: LayoutStore.shared
+            settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter()),
+            layouts: LayoutStore(storage: InMemorySettingsStorage())
         )
-        restorer.screensProvider = { [screen] }
+        restorer.displaysProvider = { [ScreenGeometry(screen: screen)] }
 
         // Window far off-screen at x: 10000, y: 10000
         let offScreenWindow = WindowInfo(
@@ -104,7 +104,7 @@ final class ZoneAssignmentStoreTests: XCTestCase {
             isOnScreen: false
         )
 
-        XCTAssertTrue(restorer.isWindowOffScreen(window: offScreenWindow, screens: [screen]))
+        XCTAssertTrue(restorer.isWindowOffScreen(window: offScreenWindow, displays: [ScreenGeometry(screen: screen)]))
 
         var rescuedCG: CGRect?
         restorer.onWindowRescued = { _, target in

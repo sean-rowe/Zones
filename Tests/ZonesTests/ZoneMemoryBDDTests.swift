@@ -9,6 +9,11 @@ final class ZoneMemoryBDDTests: BDDTestCase {
         steps.register(in: registry)
     }
 
+    override func tearDown() {
+        steps?.tearDown()
+        super.tearDown()
+    }
+
     func testZoneMemory() {
         runFeature("zone_memory")
     }

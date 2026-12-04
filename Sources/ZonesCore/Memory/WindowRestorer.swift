@@ -33,7 +33,8 @@ public final class WindowRestorer {
     public let layouts: LayoutStore
     public var snapper: WindowSnapper
     public var windowProvider: WindowProvider
-    public var screensProvider: () -> [NSScreen] = { NSScreen.screens }
+    /// Seam: the connected displays, primary first.
+    public var displaysProvider: () -> [ScreenGeometry] = ScreenGeometry.attached
 
     // Test callbacks
     public var onWindowRestored: ((WindowInfo, CGRect) -> Void)?
@@ -114,15 +115,28 @@ public final class WindowRestorer {
     ///
     /// - Parameter notification: an `NSWorkspace` application-launch notification.
     public func handleAppLaunch(notification: Notification) {
-        guard settings.current.snapOnAppLaunch else { return }
-
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let bundleID = app.bundleIdentifier else { return }
 
-        // Find assignment for this bundle
-        guard let assignment = assignmentStore.latestAssignment(forBundleIdentifier: bundleID) else { return }
+        restoreLaunchedApplication(bundleIdentifier: bundleID, pid: app.processIdentifier)
+    }
 
-        WindowAppearanceWaiter.waitForWindow(pid: app.processIdentifier) { [weak self] axWindow in
+    /// Snaps a launched application's first window into the zone its bundle
+    /// was last snapped to, when snap-on-launch is on.
+    ///
+    /// Separate from `handleAppLaunch` because an `NSRunningApplication`
+    /// cannot be made for a test, and the setting check belongs here, where a
+    /// test reaches it.
+    ///
+    /// - Parameters:
+    ///   - bundleIdentifier: the launched application's bundle identifier.
+    ///   - pid: its process ID, used to wait for its first window.
+    public func restoreLaunchedApplication(bundleIdentifier: String, pid: pid_t) {
+        guard settings.current.snapOnAppLaunch else { return }
+
+        guard let assignment = assignmentStore.latestAssignment(forBundleIdentifier: bundleIdentifier) else { return }
+
+        WindowAppearanceWaiter.waitForWindow(pid: pid) { [weak self] axWindow in
             guard let self, let axWindow else { return }
 
             self.restore(axWindow: axWindow, to: assignment)
@@ -136,11 +150,11 @@ public final class WindowRestorer {
     ///   - assignment: where the window was last snapped. If its display is
     ///     gone the first display stands in.
     public func restore(axWindow: AXUIElement, to assignment: ZoneAssignment) {
-        let screens = screensProvider()
+        let displays = displaysProvider()
 
-        guard let screen = screen(for: assignment, among: screens) ?? screens.first else { return }
+        guard let display = display(for: assignment, among: displays) ?? displays.first else { return }
 
-        guard let zoneFrame = zoneFrame(for: assignment, on: screen) else { return }
+        guard let zoneFrame = zoneFrame(for: assignment, on: display) else { return }
 
         snapper.snap(element: axWindow, to: zoneFrame)
     }
@@ -153,12 +167,12 @@ public final class WindowRestorer {
     public func handleDisplayChange() {
         guard settings.current.restoreOnDisplayChange else { return }
 
-        let screens = screensProvider()
+        let displays = displaysProvider()
 
-        guard !screens.isEmpty else { return }
+        guard !displays.isEmpty else { return }
 
         for window in windowProvider.listWindows() {
-            restoreOrRescue(window, screens: screens)
+            restoreOrRescue(window, displays: displays)
         }
     }
 
@@ -166,9 +180,9 @@ public final class WindowRestorer {
     ///
     /// - Parameters:
     ///   - window: the window as the window server lists it.
-    ///   - screens: the displays currently connected.
+    ///   - displays: the displays currently connected.
     /// - Returns: true when no display shows enough of the window.
-    public func isWindowOffScreen(window: WindowInfo, screens: [NSScreen]) -> Bool {
+    public func isWindowOffScreen(window: WindowInfo, displays: [ScreenGeometry]) -> Bool {
         let appKitOrigin = CoordinateConverter.cgToAppKit(window.bounds.origin)
 
         let appKitRect = NSRect(
@@ -178,8 +192,8 @@ public final class WindowRestorer {
             height: window.bounds.height
         )
 
-        let isReachable = screens.contains { screen in
-            let visiblePart = screen.frame.intersection(appKitRect)
+        let isReachable = displays.contains { display in
+            let visiblePart = display.frame.intersection(appKitRect)
 
             return visiblePart.width >= Metrics.minimumVisibleExtent
                 && visiblePart.height >= Metrics.minimumVisibleExtent
@@ -192,21 +206,21 @@ public final class WindowRestorer {
     ///
     /// - Parameters:
     ///   - window: the window as the window server lists it.
-    ///   - screens: the displays currently connected.
-    private func restoreOrRescue(_ window: WindowInfo, screens: [NSScreen]) {
+    ///   - displays: the displays currently connected.
+    private func restoreOrRescue(_ window: WindowInfo, displays: [ScreenGeometry]) {
         guard let assignment = assignmentStore.assignment(for: window),
-              let screen = screen(for: assignment, among: screens) else {
+              let display = display(for: assignment, among: displays) else {
             // An unassigned window, or one whose display is not connected,
             // has no zone to return to; it is only rescued if stranded.
-            if isWindowOffScreen(window: window, screens: screens) {
-                rescueOffScreenWindow(window: window, screens: screens)
+            if isWindowOffScreen(window: window, displays: displays) {
+                rescueOffScreenWindow(window: window, displays: displays)
             }
 
             return
         }
 
         // Display is connected: check if window needs to return to its assigned zone
-        guard let zoneFrame = zoneFrame(for: assignment, on: screen) else { return }
+        guard let zoneFrame = zoneFrame(for: assignment, on: display) else { return }
 
         let xDrift = abs(window.bounds.origin.x - zoneFrame.origin.x)
         let yDrift = abs(window.bounds.origin.y - zoneFrame.origin.y)
@@ -221,27 +235,25 @@ public final class WindowRestorer {
     ///
     /// - Parameters:
     ///   - assignment: the remembered assignment.
-    ///   - screens: the displays currently connected.
+    ///   - displays: the displays currently connected.
     /// - Returns: the display, or nil when it is not connected.
-    private func screen(for assignment: ZoneAssignment, among screens: [NSScreen]) -> NSScreen? {
-        screens.first { DisplayIdentity.forScreen($0) == assignment.displayIdentity }
+    private func display(for assignment: ZoneAssignment, among displays: [ScreenGeometry]) -> ScreenGeometry? {
+        displays.first { $0.identity == assignment.displayIdentity }
     }
 
     /// The frame of an assignment's zone on a display, in CG screen coordinates.
     ///
     /// - Parameters:
     ///   - assignment: the remembered assignment.
-    ///   - screen: the display to resolve the zone on.
+    ///   - display: the display to resolve the zone on.
     /// - Returns: the zone's frame, with the index clamped to the last zone
     ///   when the layout now has fewer; nil when the display has no layout
     ///   or the layout has no zones.
-    private func zoneFrame(for assignment: ZoneAssignment, on screen: NSScreen) -> CGRect? {
-        let identity = DisplayIdentity.forScreen(screen)
-
-        guard let layout = layouts.assignedLayout(for: identity) ?? layouts.layouts.first else { return nil }
+    private func zoneFrame(for assignment: ZoneAssignment, on display: ScreenGeometry) -> CGRect? {
+        guard let layout = layouts.assignedLayout(for: display.identity) ?? layouts.layouts.first else { return nil }
 
         let spacing = ZoneSpacing(settings: settings.current)
-        let zoneFrames = ZoneResolver.resolveAll(layout, in: screen.visibleFrame, spacing: spacing)
+        let zoneFrames = ZoneResolver.resolveAll(layout, in: display.visibleFrame, spacing: spacing)
         let clampedIndex = min(assignment.zoneIndex, zoneFrames.count - 1)
 
         guard zoneFrames.indices.contains(clampedIndex) else { return nil }
@@ -272,14 +284,14 @@ public final class WindowRestorer {
     ///
     /// - Parameters:
     ///   - window: the window as the window server lists it.
-    ///   - screens: the displays currently connected.
-    private func rescueOffScreenWindow(window: WindowInfo, screens: [NSScreen]) {
-        guard let screen = screens.first else { return }
+    ///   - displays: the displays currently connected.
+    private func rescueOffScreenWindow(window: WindowInfo, displays: [ScreenGeometry]) {
+        guard let display = displays.first else { return }
 
         ZonesLog.info(Self.logCategory,
-                      "Rescuing off-screen window '\(window.logName)' onto display \(screen.localizedName)")
+                      "Rescuing off-screen window '\(window.logName)' onto display \(display.identity.key)")
 
-        let targetAppKit = Self.rescueFrame(for: window.bounds.size, in: screen.visibleFrame)
+        let targetAppKit = Self.rescueFrame(for: window.bounds.size, in: display.visibleFrame)
         let targetCG = CoordinateConverter.appKitToCG(targetAppKit)
         snapper.snap(window: window, to: targetCG)
         onWindowRescued?(window, targetCG)
