@@ -61,6 +61,36 @@ final class HarnessFailureModeTests: XCTestCase {
         XCTAssertTrue(feature.unrecognisedLines.isEmpty)
     }
 
+    func testBackgroundStepsStartEveryScenario() {
+        let feature = FeatureParser.parse("""
+        Feature: F
+          Background:
+            Given shared
+            And also shared
+
+          Scenario: First
+            When one
+          Scenario: Second
+            When two
+        """)
+
+        XCTAssertEqual(feature.scenarios.map { $0.steps.map(\.text) },
+                       [["shared", "also shared", "one"], ["shared", "also shared", "two"]])
+        XCTAssertTrue(feature.unrecognisedLines.isEmpty)
+    }
+
+    func testAStepOutsideEveryScenarioIsFlagged() {
+        let feature = FeatureParser.parse("""
+        Feature: F
+          Given orphaned
+          Scenario: S
+            When one
+        """)
+
+        XCTAssertEqual(feature.unrecognisedLines, ["Given orphaned"])
+        XCTAssertEqual(feature.scenarios.first?.steps.map(\.text), ["one"])
+    }
+
     func testAndContinuesPrecedingKeyword() {
         let feature = FeatureParser.parse("""
         Feature: F
