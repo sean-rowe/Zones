@@ -134,6 +134,143 @@ final class ZoneEditorTests: XCTestCase {
         XCTAssertEqual(canvas.gap, 10)
     }
 
+    // MARK: Toolbar
+
+    /// Every view of a type beneath a root, depth first.
+    private func descendants<T: NSView>(of root: NSView, as type: T.Type) -> [T] {
+        root.subviews.flatMap { view -> [T] in
+            let own = (view as? T).map { [$0] } ?? []
+
+            return own + descendants(of: view, as: type)
+        }
+    }
+
+    private func button(_ title: String, in canvas: ZoneEditorCanvas) throws -> ToolbarButton {
+        try XCTUnwrap(descendants(of: canvas.toolbar, as: ToolbarButton.self)
+            .first { $0.attributedTitle.string == title }, "no \(title) button")
+    }
+
+    private func gapField(in canvas: ZoneEditorCanvas) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: canvas.toolbar, as: NSTextField.self).first { $0.isEditable })
+    }
+
+    func testToolbarOffersEveryPresetTheGapAndBothCommands() throws {
+        let (_, canvas) = editor()
+        let titles = descendants(of: canvas.toolbar, as: ToolbarButton.self).map(\.attributedTitle.string)
+        XCTAssertEqual(titles, ["1: Halves", "2: Thirds", "3: Quarters", "4: Widescreen",
+                                "−", "+", "Cancel", "Apply"])
+    }
+
+    func testPresetButtonLoadsThePreset() throws {
+        let (_, canvas) = editor()
+        try button("2: Thirds", in: canvas).performClick(nil)
+        XCTAssertEqual(canvas.tree, SplitTree(preset: .thirds))
+    }
+
+    func testSteppersMoveTheGapByPineOSStepAndTheFieldFollows() throws {
+        let (_, canvas) = editor()
+        canvas.setGap(10)
+        try button("+", in: canvas).performClick(nil)
+        XCTAssertEqual(canvas.gap, 10 + ZoneEditorToolbar.gapStep)
+        XCTAssertEqual(try gapField(in: canvas).stringValue, "12")
+        try button("−", in: canvas).performClick(nil)
+        try button("−", in: canvas).performClick(nil)
+        XCTAssertEqual(canvas.gap, 8)
+        XCTAssertEqual(try gapField(in: canvas).stringValue, "8")
+    }
+
+    func testTypedGapIsTakenAndNonsenseRestoresTheField() throws {
+        let (_, canvas) = editor()
+        let field = try gapField(in: canvas)
+        field.stringValue = "24"
+        field.sendAction(field.action, to: field.target)
+        XCTAssertEqual(canvas.gap, 24)
+
+        for nonsense in ["wide", "nan"] {
+            field.stringValue = nonsense
+            field.sendAction(field.action, to: field.target)
+            XCTAssertEqual(canvas.gap, 24, "\(nonsense) must not change the gap")
+            XCTAssertEqual(field.stringValue, "24", "\(nonsense) must not stay in the field")
+        }
+    }
+
+    func testApplyButtonSavesAndCancelButtonDoesNot() throws {
+        var (_, canvas) = editor()
+        canvas.load(.halves)
+        try button("Cancel", in: canvas).performClick(nil)
+        XCTAssertNil(store.assignedLayout(for: display))
+
+        (_, canvas) = editor()
+        canvas.load(.halves)
+        try button("Apply", in: canvas).performClick(nil)
+        XCTAssertEqual(store.assignedLayout(for: display)?.zones.count, 2)
+    }
+
+    func testToolbarShowsTheGapItIsGivenAndReportsToItsDelegate() throws {
+        final class Recorder: ZoneEditorToolbarDelegate {
+            var events: [String] = []
+            func toolbar(_ toolbar: ZoneEditorToolbar, didChoose preset: SplitTree.Preset) {
+                events.append("preset \(preset.title)")
+            }
+            func toolbar(_ toolbar: ZoneEditorToolbar, didStepGapBy delta: Double) { events.append("step \(delta)") }
+            func toolbar(_ toolbar: ZoneEditorToolbar, didCommitGapText text: String) { events.append("text \(text)") }
+            func toolbarDidCancel(_ toolbar: ZoneEditorToolbar) { events.append("cancel") }
+            func toolbarDidApply(_ toolbar: ZoneEditorToolbar) { events.append("apply") }
+        }
+        let recorder = Recorder()
+        let toolbar = ZoneEditorToolbar()
+        toolbar.delegate = recorder
+        toolbar.showGap(17.9)
+        let field = try XCTUnwrap(descendants(of: toolbar, as: NSTextField.self).first { $0.isEditable })
+        XCTAssertEqual(field.stringValue, "17", "whole points, truncated as PineOS shows them")
+
+        for button in descendants(of: toolbar, as: ToolbarButton.self) {
+            button.performClick(nil)
+        }
+        field.sendAction(field.action, to: field.target)
+        XCTAssertEqual(recorder.events, ["preset Halves", "preset Thirds", "preset Quarters", "preset Widescreen",
+                                         "step -2.0", "step 2.0", "cancel", "apply", "text 17"])
+    }
+
+    func testActionButtonsAreWiderPaddedThanPresets() {
+        let preset = ToolbarButton(title: "Same", style: .preset) {}
+        let action = ToolbarButton(title: "Same", style: .action) {}
+        XCTAssertEqual(action.intrinsicContentSize.width - preset.intrinsicContentSize.width, 8)
+        XCTAssertEqual(preset.intrinsicContentSize.height, 28)
+    }
+
+    // MARK: Rendering
+
+    func testZoneHuesRunFromOneEndOfTheRampToTheOther() {
+        XCTAssertEqual(ZoneEditorRenderer.hue(forZone: 0, of: 1), 0.5, "a lone zone sits mid-ramp")
+        XCTAssertEqual(ZoneEditorRenderer.hue(forZone: 0, of: 3), 0)
+        XCTAssertEqual(ZoneEditorRenderer.hue(forZone: 1, of: 3), 0.5)
+        XCTAssertEqual(ZoneEditorRenderer.hue(forZone: 2, of: 3), 1)
+    }
+
+    func testRendererDimsTheDesktopTintsZonesAndDrawsDividers() throws {
+        let (_, canvas) = editor()
+        canvas.setGap(8)
+        canvas.load(.halves)
+        let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+        canvas.cacheDisplay(in: canvas.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / size.width
+
+        func color(atX x: CGFloat, y: CGFloat) throws -> NSColor {
+            try XCTUnwrap(rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+        }
+        // A quarter of the way down, clear of the labels and the toolbar.
+        let divider = try color(atX: size.width / 2, y: size.height / 4)
+        let leftZone = try color(atX: size.width / 4, y: size.height / 4)
+        let rightZone = try color(atX: size.width * 3 / 4, y: size.height / 4)
+
+        XCTAssertGreaterThan(divider.brightnessComponent, leftZone.brightnessComponent,
+                             "the divider is a light line over the dim")
+        XCTAssertGreaterThan(leftZone.blueComponent, leftZone.redComponent, "the first zone is blue")
+        XCTAssertGreaterThan(rightZone.redComponent, leftZone.redComponent, "the last zone is shifted to violet")
+        XCTAssertGreaterThan(leftZone.alphaComponent, 0.4, "the desktop is dimmed, not left clear")
+    }
+
     /// Writes PNGs of the editor over a desktop-like backdrop when
     /// ZONES_EDITOR_SNAPSHOT_DIR is set, for checking against PineOS.
     func testRenderSnapshots() throws {
@@ -223,5 +360,29 @@ final class ZoneEditorTests: XCTestCase {
         window.sendEvent(key)
         XCTAssertNil(editor.window, "Return applies and closes")
         XCTAssertEqual(store.assignedLayout(for: identity)?.zones.count, 4)
+    }
+
+    func testApplyingOverANewerVersionsLayoutsChangesNothing() {
+        let newerArchive = Data(#"{"version": 9999}"#.utf8)
+        let readOnlyStore = LayoutStore(storage: InMemorySettingsStorage(seed: [LayoutStore.storageKey: newerArchive]))
+        XCTAssertTrue(readOnlyStore.isReadOnlyDueToNewerArchive)
+
+        let gapBefore = settings.current.zoneGap
+        let editor = ZoneEditor(store: readOnlyStore, settings: settings)
+        let canvas = editor.makeCanvas(for: display, size: size)
+        editors.append(editor)
+        XCTAssertNotNil(canvas)
+
+        var applied = 0
+        var closed = 0
+        editor.onApply = { _, _ in applied += 1 }
+        editor.onClose = { closed += 1 }
+        editor.apply()
+
+        XCTAssertEqual(applied, 0, "a layout that was never saved must not be reported as applied")
+        XCTAssertEqual(closed, 1, "the editor still closes")
+        XCTAssertEqual(settings.current.zoneGap, gapBefore, "the gap must not change when nothing was saved")
+        XCTAssertFalse(editor.isPresented)
+        XCTAssertNil(readOnlyStore.assignedLayout(for: display))
     }
 }

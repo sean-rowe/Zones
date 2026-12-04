@@ -27,15 +27,24 @@ public enum LegalDocument: String, CaseIterable {
     }
 
     /// The canonical host, which is zones.pinyridgelabs.com
-    public var url: URL {
-        let path: String
+    private static let site = "https://zones.pinyridgelabs.com/"
+
+    /// The document's page under the canonical host.
+    private var path: String {
         switch self {
-        case .license: path = "eula"
-        case .privacy: path = "privacy"
-        case .terms: path = "terms"
-        case .acknowledgements: path = "acknowledgements"
+        case .license: return "eula"
+        case .privacy: return "privacy"
+        case .terms: return "terms"
+        case .acknowledgements: return "acknowledgements"
         }
-        return URL(string: "https://zones.pinyridgelabs.com/\(path)/")!
+    }
+
+    /// Where the document is published.
+    ///
+    /// Optional only because `URL(string:)` is: every part is a constant in
+    /// this file, so nil would mean one of those constants is malformed.
+    public var url: URL? {
+        URL(string: Self.site + path + "/")
     }
 }
 
@@ -48,6 +57,39 @@ public enum LegalDocument: String, CaseIterable {
 /// terms at purchase should be able to read them again afterwards without
 /// going looking for the website.
 public final class AboutWindowController: NSObject {
+    /// Sizes, spacings and fonts of the card.
+    private enum Metrics {
+        /// The width the window is created at; the content's fitting size
+        /// replaces both dimensions before it is shown.
+        static let initialContentSize = NSSize(width: 380, height: 100)
+        static let lineSpacing: CGFloat = 6
+        static let iconSide: CGFloat = 72
+        static let spacingBelowIcon: CGFloat = 12
+        static let spacingBelowTagline: CGFloat = 16
+        static let spacingAboveCopyright: CGFloat = 14
+        static let nameFontSize: CGFloat = 17
+        static let versionFontSize: CGFloat = 11
+        static let taglineFontSize: CGFloat = 12
+        static let buttonFontSize: CGFloat = 11
+        static let copyrightFontSize: CGFloat = 10
+        /// Two rows of two, so four documents do not make one long line that
+        /// pushes the card wider than the icon needs it to be.
+        static let documentsPerRow = 2
+    }
+
+    /// Info.plist keys the version line is read from, and what stands in for
+    /// them where there is no Info.plist.
+    private enum BundleVersion {
+        static let shortVersionKey = "CFBundleShortVersionString"
+        static let buildKey = "CFBundleVersion"
+        static let missingShortVersion = "dev"
+        static let missingBuild = "0"
+    }
+
+    /// Tag on every log line this type writes.
+    private static let logPrefix = "Zones"
+
+    /// The card's window, once it has been shown.
     internal private(set) var window: NSWindow?
 
     /// Seam: production opens the URL; a test records it.
@@ -55,113 +97,222 @@ public final class AboutWindowController: NSObject {
 
     /// Seam: the bundle answers in a built app, and answers nothing in a test
     /// binary, where the version would otherwise read as "dev".
-    public var versionProvider: () -> (short: String, build: String) = {
-        let info = Bundle.main.infoDictionary
-        return (info?["CFBundleShortVersionString"] as? String ?? "dev",
-                info?["CFBundleVersion"] as? String ?? "0")
-    }
+    public var versionProvider: () -> (short: String, build: String) = AboutWindowController.bundleVersion
 
     /// Every document the card offers, in the order it offers them.
-    public var documents: [LegalDocument] { LegalDocument.allCases }
+    public var documents: [LegalDocument] {
+        LegalDocument.allCases
+    }
 
     /// What the card says this copy is.
     public var versionLine: String {
         let version = versionProvider()
+
         return "Version \(version.short) (\(version.build))"
     }
 
+    /// Who owns Zones, as the card's last line.
     public static let copyrightLine = "© 2026 Pinyridge Labs"
 
     /// How far the card's contents sit from its edges.
     public static let padding = (top: CGFloat(24), left: CGFloat(24),
                                  bottom: CGFloat(20), right: CGFloat(24))
+
+    /// The gap between two document buttons in a row.
     public static let buttonSpacing: CGFloat = 10
 
+    /// A controller that has not built its window yet.
     public override init() {
         super.init()
     }
 
+    /// Show the card, building it the first time and bringing the same
+    /// window forward every time after.
     public func show() {
-        if let window = window {
-            window.makeKeyAndOrderFront(nil)
-            NSApp?.activate(ignoringOtherApps: true)
+        let card = window ?? makeWindow()
+        window = card
+        card.makeKeyAndOrderFront(nil)
+        NSApp?.activate(ignoringOtherApps: true)
+    }
+
+    /// Open the document whose button was pressed.
+    ///
+    /// - Parameter sender: The button, whose identifier names the document.
+    @objc public func openDocument(_ sender: NSButton) {
+        guard let identifier = sender.identifier?.rawValue,
+              let document = LegalDocument(rawValue: identifier) else {
             return
         }
 
+        open(document)
+    }
+
+    /// Open a document where it is published.
+    ///
+    /// - Parameter document: The document to open.
+    public func open(_ document: LegalDocument) {
+        guard let url = document.url else {
+            ZonesLog.error(Self.logPrefix, "no valid URL for the \(document.rawValue) document")
+
+            return
+        }
+
+        openURLHandler(url)
+    }
+
+    /// The running bundle's version and build.
+    ///
+    /// - Returns: The Info.plist values, or "dev" and "0" where there is no
+    ///   Info.plist to read them from.
+    private static func bundleVersion() -> (short: String, build: String) {
+        let info = Bundle.main.infoDictionary
+        let short = info?[BundleVersion.shortVersionKey] as? String ?? BundleVersion.missingShortVersion
+        let build = info?[BundleVersion.buildKey] as? String ?? BundleVersion.missingBuild
+
+        return (short, build)
+    }
+
+    /// Build the card's window, sized to its content and centred.
+    ///
+    /// - Returns: The window, not yet on screen.
+    private func makeWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
+            contentRect: NSRect(origin: .zero, size: Metrics.initialContentSize),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
+
         window.title = "About Zones"
         window.isReleasedWhenClosed = false
 
+        let content = makeContentStack()
+        window.contentView = makePaddedContainer(for: content)
+
+        let fits = content.fittingSize
+        window.setContentSize(NSSize(width: fits.width + Self.padding.left + Self.padding.right,
+                                     height: fits.height + Self.padding.top + Self.padding.bottom))
+        window.center()
+
+        return window
+    }
+
+    /// Build the card's column: icon, name, version, tagline, the document
+    /// buttons and the copyright line.
+    ///
+    /// - Returns: The column, with nothing constraining it to a superview yet.
+    private func makeContentStack() -> NSStackView {
         let content = NSStackView()
         content.orientation = .vertical
         content.alignment = .centerX
-        content.spacing = 6
+        content.spacing = Metrics.lineSpacing
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        if let icon = NSApp?.applicationIconImage {
-            let well = NSImageView(image: icon)
-            well.imageScaling = .scaleProportionallyUpOrDown
-            well.widthAnchor.constraint(equalToConstant: 72).isActive = true
-            well.heightAnchor.constraint(equalToConstant: 72).isActive = true
-            content.addArrangedSubview(well)
-            content.setCustomSpacing(12, after: well)
+        addIcon(to: content)
+        content.addArrangedSubview(makeLabel("Zones", font: .systemFont(ofSize: Metrics.nameFontSize, weight: .semibold),
+                                             color: .labelColor))
+        content.addArrangedSubview(makeLabel(versionLine, font: .systemFont(ofSize: Metrics.versionFontSize),
+                                             color: .secondaryLabelColor))
+
+        let tagline = makeLabel("FancyZones for macOS — arrange your windows into tailored zones.",
+                                font: .systemFont(ofSize: Metrics.taglineFontSize),
+                                color: .secondaryLabelColor)
+        content.addArrangedSubview(tagline)
+        content.setCustomSpacing(Metrics.spacingBelowTagline, after: tagline)
+
+        addDocumentButtons(to: content)
+
+        // Whatever ends up directly above the copyright line gets the wider gap.
+        if let aboveCopyright = content.arrangedSubviews.last {
+            content.setCustomSpacing(Metrics.spacingAboveCopyright, after: aboveCopyright)
         }
 
-        let name = NSTextField(labelWithString: "Zones")
-        name.font = .systemFont(ofSize: 17, weight: .semibold)
-        content.addArrangedSubview(name)
+        content.addArrangedSubview(makeLabel(Self.copyrightLine, font: .systemFont(ofSize: Metrics.copyrightFontSize),
+                                             color: .tertiaryLabelColor))
 
-        let version = NSTextField(labelWithString: versionLine)
-        version.font = .systemFont(ofSize: 11)
-        version.textColor = .secondaryLabelColor
-        content.addArrangedSubview(version)
+        return content
+    }
 
-        let tagline = NSTextField(labelWithString: "FancyZones for macOS — arrange your windows into tailored zones.")
-        tagline.font = .systemFont(ofSize: 12)
-        tagline.textColor = .secondaryLabelColor
-        content.addArrangedSubview(tagline)
-        content.setCustomSpacing(16, after: tagline)
+    /// Put the application icon at the top of the card, when there is one.
+    ///
+    /// - Parameter content: The card's column.
+    private func addIcon(to content: NSStackView) {
+        guard let icon = NSApp?.applicationIconImage else {
+            return
+        }
 
-        // Two rows of two, so four documents do not make one long line that
-        // pushes the card wider than the icon needs it to be.
+        let well = NSImageView(image: icon)
+        well.imageScaling = .scaleProportionallyUpOrDown
+        well.widthAnchor.constraint(equalToConstant: Metrics.iconSide).isActive = true
+        well.heightAnchor.constraint(equalToConstant: Metrics.iconSide).isActive = true
+        content.addArrangedSubview(well)
+        content.setCustomSpacing(Metrics.spacingBelowIcon, after: well)
+    }
+
+    /// Build one line of the card's text.
+    ///
+    /// - Parameters:
+    ///   - text: What the line says.
+    ///   - font: The line's font.
+    ///   - color: The line's colour.
+    /// - Returns: A non-editable label.
+    private func makeLabel(_ text: String, font: NSFont, color: NSColor) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.textColor = color
+
+        return label
+    }
+
+    /// Add one button per document, in rows, all as wide as the widest so
+    /// the rows line up.
+    ///
+    /// - Parameter content: The card's column.
+    private func addDocumentButtons(to content: NSStackView) {
         var buttons: [NSButton] = []
-        for pair in stride(from: 0, to: documents.count, by: 2).map({
-            Array(documents[$0..<min($0 + 2, documents.count)])
-        }) {
-            let row = NSStackView()
+
+        for rowStart in stride(from: 0, to: documents.count, by: Metrics.documentsPerRow) {
+            let rowEnd = min(rowStart + Metrics.documentsPerRow, documents.count)
+            let rowButtons = documents[rowStart..<rowEnd].map(makeButton(for:))
+
+            let row = NSStackView(views: rowButtons)
             row.orientation = .horizontal
             row.spacing = Self.buttonSpacing
-            for document in pair {
-                let button = NSButton(title: document.title, target: self,
-                                      action: #selector(openDocument(_:)))
-                button.bezelStyle = .rounded
-                button.font = .systemFont(ofSize: 11)
-                button.identifier = NSUserInterfaceItemIdentifier(document.rawValue)
-                row.addArrangedSubview(button)
-                buttons.append(button)
-            }
             content.addArrangedSubview(row)
+            buttons.append(contentsOf: rowButtons)
         }
+
         let widest = buttons.map(\.fittingSize.width).max() ?? 0
+
         for button in buttons {
             button.widthAnchor.constraint(equalToConstant: widest).isActive = true
         }
+    }
 
-        let copyright = NSTextField(labelWithString: Self.copyrightLine)
-        copyright.font = .systemFont(ofSize: 10)
-        copyright.textColor = .tertiaryLabelColor
-        content.addArrangedSubview(copyright)
-        if content.arrangedSubviews.count >= 2 {
-            content.setCustomSpacing(14, after: content.arrangedSubviews[content.arrangedSubviews.count - 2])
-        }
+    /// Build the button that opens one document.
+    ///
+    /// - Parameter document: The document the button opens.
+    /// - Returns: A button identified by the document's raw value, which is
+    ///   how `openDocument(_:)` knows which one was pressed.
+    private func makeButton(for document: LegalDocument) -> NSButton {
+        let button = NSButton(title: document.title, target: self,
+                              action: #selector(openDocument(_:)))
+        button.bezelStyle = .rounded
+        button.font = .systemFont(ofSize: Metrics.buttonFontSize)
+        button.identifier = NSUserInterfaceItemIdentifier(document.rawValue)
 
+        return button
+    }
+
+    /// Wrap the card's column in a view that holds it `padding` in from
+    /// every edge.
+    ///
+    /// - Parameter content: The card's column.
+    /// - Returns: The view to use as the window's content.
+    private func makePaddedContainer(for content: NSStackView) -> NSView {
         let container = NSView()
         container.addSubview(content)
+
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: container.topAnchor,
                                          constant: Self.padding.top),
@@ -173,23 +324,6 @@ public final class AboutWindowController: NSObject {
                                             constant: -Self.padding.bottom),
         ])
 
-        window.contentView = container
-        let fits = content.fittingSize
-        window.setContentSize(NSSize(width: fits.width + Self.padding.left + Self.padding.right,
-                                     height: fits.height + Self.padding.top + Self.padding.bottom))
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp?.activate(ignoringOtherApps: true)
-        self.window = window
-    }
-
-    @objc public func openDocument(_ sender: Any?) {
-        guard let identifier = (sender as? NSButton)?.identifier?.rawValue,
-              let document = LegalDocument(rawValue: identifier) else { return }
-        open(document)
-    }
-
-    public func open(_ document: LegalDocument) {
-        openURLHandler(document.url)
+        return container
     }
 }

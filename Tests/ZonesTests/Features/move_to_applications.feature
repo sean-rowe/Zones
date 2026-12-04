@@ -21,3 +21,8 @@ Feature: Move to Applications
     Given the bundle is at "/Users/someone/Projects/Zones/.build/debug/Zones.app"
     Then Zones does not offer to move itself
     And the location is reported as elsewhere
+
+  Scenario: A bare development build on an external volume does not offer the move
+    Given the bundle is at "/Volumes/External/Projects/Zones/.build/debug"
+    Then Zones does not offer to move itself
+    And the location is reported as a mounted disk image

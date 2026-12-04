@@ -108,6 +108,56 @@ final class LayoutStoreVersionGuardTests: XCTestCase {
         XCTAssertFalse(store.layouts.isEmpty)
     }
 
+    // The archive is a defaults value anyone can edit, so what the store
+    // relies on is checked as it is read.
+
+    private func archiveJSON(layouts: [ZoneLayout], assignments: [String: UUID]) throws -> String {
+        let archive = LayoutArchive(version: 1, layouts: layouts, assignments: assignments)
+
+        return String(decoding: try JSONEncoder().encode(archive), as: UTF8.self)
+    }
+
+    func testALayoutRepeatingAnEarlierIDIsDroppedOnLoad() throws {
+        let kept = LayoutTemplate.columns(2)
+        let shadowed = ZoneLayout(id: kept.id, name: "Shadowed", zones: LayoutTemplate.columns(3).zones)
+        let other = LayoutTemplate.rows(2)
+        let (store, _) = self.store(seededWith: try archiveJSON(layouts: [kept, shadowed, other],
+                                                                assignments: [:]))
+
+        XCTAssertEqual(store.layouts.map(\.id), [kept.id, other.id])
+        XCTAssertEqual(store.layout(id: kept.id)?.zones.count, 2, "the first layout with an id wins")
+        XCTAssertFalse(store.isReadOnlyDueToNewerArchive)
+    }
+
+    func testAnAssignmentToAMissingLayoutIsDroppedOnLoad() throws {
+        let layout = LayoutTemplate.columns(2)
+        let (store, storage) = self.store(seededWith: try archiveJSON(
+            layouts: [layout], assignments: ["kept-display": layout.id, "orphan-display": UUID()]))
+
+        XCTAssertEqual(store.assignedLayout(for: DisplayIdentity(key: "kept-display", source: .uuid))?.id,
+                       layout.id)
+        XCTAssertNil(store.assignedLayout(for: DisplayIdentity(key: "orphan-display", source: .uuid)))
+
+        // The next write carries the repair to disk.
+        store.save(LayoutTemplate.rows(2))
+        let stored = try XCTUnwrap(storage.data(forKey: LayoutStore.storageKey))
+        let written = try JSONDecoder().decode(LayoutArchive.self, from: stored)
+        XCTAssertEqual(Array(written.assignments.keys), ["kept-display"])
+    }
+
+    func testAZoneOutsideTheDisplayIsClampedOnLoad() throws {
+        let json = """
+        {"version": 1, "assignments": {}, "layouts": [{"id": "\(UUID().uuidString)", "name": "Edited by hand",
+          "origin": {"custom": {}}, "zones": [{"id": "\(UUID().uuidString)", "index": 7,
+          "rect": [[-0.5, 0.25], [3, 0.5]]}]}]}
+        """
+        let (store, _) = self.store(seededWith: json)
+        let zone = try XCTUnwrap(store.layouts.first?.zones.first)
+
+        XCTAssertEqual(zone.rect, CGRect(x: 0, y: 0.25, width: 1, height: 0.5))
+        XCTAssertEqual(zone.index, 0, "indices are re-derived, not trusted")
+    }
+
     func testCorruptDataRemainsWritable() {
         // Corrupt is not the same as newer: there is nothing to protect.
         let (store, _) = self.store(seededWith: "absolutely not json")

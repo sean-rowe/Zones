@@ -55,6 +55,13 @@ final class SettingsStoreSteps {
             self.makeStore(seed: [Settings.storageKey: Data(json.utf8)])
         }
 
+        registry.given("a settings store whose stored JSON has a wrongly typed overlay opacity") { _ in
+            // zoneGap differs from the default so a good key beside the bad
+            // one is seen to survive, rather than everything falling back.
+            let json = #"{"zoneGap": 21, "overlayOpacity": "opaque"}"#
+            self.makeStore(seed: [Settings.storageKey: Data(json.utf8)])
+        }
+
         registry.when("I change the zone gap to (\\d+)") { args in
             self.settings.update { $0.zoneGap = Double(args[0])! }
         }

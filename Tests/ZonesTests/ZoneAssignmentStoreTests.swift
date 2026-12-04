@@ -126,4 +126,120 @@ final class ZoneAssignmentStoreTests: XCTestCase {
         let appKitRescued = CoordinateConverter.cgToAppKit(rescuedCG!)
         XCTAssertTrue(screen.visibleFrame.intersects(appKitRescued), "Rescued window must land within visibleFrame")
     }
+
+    // MARK: - What is read back from disk
+
+    /// One stored assignment as the JSON the store writes.
+    private func storedAssignment(bundle: String = "com.apple.Safari",
+                                  zoneIndex: Int = 1,
+                                  zoneIndices: [Int] = [1],
+                                  timestamp: Double = 0) -> [String: Any] {
+        [
+            "windowIdentity": ["bundleIdentifier": bundle, "windowTitle": "Piny Ridge Labs", "axIndex": 0],
+            "displayIdentity": ["key": "test-display-1", "source": "uuid"],
+            "layoutID": "00000000-0000-0000-0000-000000000001",
+            "zoneIndex": zoneIndex,
+            "zoneIndices": zoneIndices,
+            "snappedRect": [[0, 0], [960, 1080]],
+            "timestamp": timestamp
+        ]
+    }
+
+    private func writeStored(_ assignments: [[String: Any]]) throws {
+        try JSONSerialization.data(withJSONObject: assignments).write(to: tempURL)
+    }
+
+    func testStoredAssignmentInTheWrittenFormatIsReadBack() throws {
+        try writeStored([storedAssignment(zoneIndex: 1)])
+
+        let reloaded = ZoneAssignmentStore(fileURL: tempURL)
+
+        XCTAssertEqual(reloaded.assignment(for: testWindow)?.zoneIndex, 1)
+    }
+
+    func testANegativeZoneIndexOnDiskIsIgnored() throws {
+        try writeStored([storedAssignment(zoneIndex: -1, zoneIndices: [-1])])
+
+        let reloaded = ZoneAssignmentStore(fileURL: tempURL)
+
+        XCTAssertNil(reloaded.assignment(for: testWindow),
+                     "a negative index would be used as an array index on restore")
+    }
+
+    func testAnAssignmentNamingNoApplicationIsIgnored() throws {
+        try writeStored([storedAssignment(bundle: "")])
+
+        XCTAssertTrue(ZoneAssignmentStore(fileURL: tempURL).allAssignments().isEmpty)
+    }
+
+    func testOfTwoEntriesForOneWindowTheNewerWins() throws {
+        try writeStored([
+            storedAssignment(zoneIndex: 0, zoneIndices: [0], timestamp: 100),
+            storedAssignment(zoneIndex: 2, zoneIndices: [2], timestamp: 200),
+            storedAssignment(zoneIndex: 1, zoneIndices: [1], timestamp: 50)
+        ])
+
+        let reloaded = ZoneAssignmentStore(fileURL: tempURL)
+
+        XCTAssertEqual(reloaded.allAssignments().count, 1)
+        XCTAssertEqual(reloaded.assignment(for: testWindow)?.zoneIndex, 2)
+    }
+
+    func testAStoredEntryWithNoZoneListGetsItsPrimaryZone() throws {
+        try writeStored([storedAssignment(zoneIndex: 3, zoneIndices: [])])
+
+        let reloaded = ZoneAssignmentStore(fileURL: tempURL)
+
+        XCTAssertEqual(reloaded.assignment(for: testWindow)?.zoneIndices, [3])
+    }
+
+    func testAFileThatIsNotAssignmentsReportsFailureAndKeepsMemory() throws {
+        store.assign(window: testWindow,
+                     display: DisplayIdentity(key: "test-display-1", source: .uuid),
+                     layoutID: UUID(),
+                     zoneIndex: 2,
+                     snappedRect: .zero)
+        try store.saveSynchronously()
+        try Data("not json".utf8).write(to: tempURL)
+
+        XCTAssertFalse(store.load())
+        XCTAssertEqual(store.assignment(for: testWindow)?.zoneIndex, 2)
+    }
+
+    func testAMissingFileIsNotAFailure() {
+        XCTAssertTrue(store.load())
+    }
+
+    func testSavingWhereNoFolderCanBeMadeNamesTheStep() throws {
+        // A regular file stands where the folder would have to be.
+        let blocker = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zone_assignments_blocker_\(UUID().uuidString)")
+        try Data().write(to: blocker)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+
+        let blocked = ZoneAssignmentStore(fileURL: blocker.appendingPathComponent("zone_assignments.json"))
+
+        XCTAssertThrowsError(try blocked.saveSynchronously()) { error in
+            guard case ZoneAssignmentStoreError.directoryNotCreated = error else {
+                return XCTFail("expected directoryNotCreated, got \(error)")
+            }
+        }
+    }
+
+    func testTheNewestAssignmentOfAnApplicationIsTheOneChosen() throws {
+        var older = storedAssignment(zoneIndex: 0, zoneIndices: [0], timestamp: 100)
+        older["windowIdentity"] = ["bundleIdentifier": "com.apple.Safari", "windowTitle": "Older", "axIndex": 0]
+        var newest = storedAssignment(zoneIndex: 2, zoneIndices: [2], timestamp: 300)
+        newest["windowIdentity"] = ["bundleIdentifier": "com.apple.Safari", "windowTitle": "Newest", "axIndex": 0]
+        var middle = storedAssignment(zoneIndex: 1, zoneIndices: [1], timestamp: 200)
+        middle["windowIdentity"] = ["bundleIdentifier": "com.apple.Safari", "windowTitle": "Middle", "axIndex": 0]
+        let other = storedAssignment(bundle: "com.apple.Notes", zoneIndex: 3, zoneIndices: [3], timestamp: 900)
+        try writeStored([older, newest, middle, other])
+
+        let reloaded = ZoneAssignmentStore(fileURL: tempURL)
+
+        XCTAssertEqual(reloaded.allAssignments().count, 4)
+        XCTAssertEqual(reloaded.latestAssignment(forBundleIdentifier: "com.apple.Safari")?.zoneIndex, 2)
+        XCTAssertNil(reloaded.latestAssignment(forBundleIdentifier: "com.example.Unknown"))
+    }
 }

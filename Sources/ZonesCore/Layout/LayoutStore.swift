@@ -6,9 +6,12 @@ import Foundation
 /// layouts a user hand-built after an unversioned format changed shape is not
 /// possible at all.
 struct LayoutArchive: Codable {
+    /// The schema version this build reads and writes.
     static let currentVersion = 1
 
+    /// The schema version the archive was written with.
     var version: Int = LayoutArchive.currentVersion
+    /// Every layout the user has, built-in and custom.
     var layouts: [ZoneLayout] = []
     /// Display identity key -> layout UUID.
     var assignments: [String: UUID] = [:]
@@ -23,16 +26,25 @@ struct LayoutArchive: Codable {
 /// corruption — which is writable, and overwrites the very data the version
 /// check exists to protect.
 private struct LayoutArchiveVersion: Codable {
+    /// The schema version the stored archive claims.
     var version: Int
 }
 
 /// Owns the user's layouts and which display each one is assigned to.
 public final class LayoutStore {
+    /// The store backed by the app's own defaults.
     public static let shared = LayoutStore()
 
+    /// The defaults key the archive is stored under.
     static let storageKey = "com.pinyridgelabs.Zones.layouts"
 
+    /// The prefix on this store's log lines.
+    private static let logPrefix = "Zones"
+
+    /// Where the archive is read from and written to.
     private let storage: SettingsStorage
+
+    /// The layouts and persistent assignments, as last read or written.
     private var archive: LayoutArchive
 
     /// Assignments for displays that could not supply a UUID.
@@ -51,29 +63,49 @@ public final class LayoutStore {
     /// the data the version check exists to protect.
     public private(set) var isReadOnlyDueToNewerArchive = false
 
+    /// What reading the stored archive produced.
+    private struct LoadResult {
+        /// The archive to start from; empty when nothing usable was stored.
+        let archive: LayoutArchive
+        /// Whether the stored archive came from a newer Zones and must not be overwritten.
+        let isFromNewerVersion: Bool
+    }
+
+    /// Create a store and read whatever is already persisted.
+    ///
+    /// - Parameter storage: Where the archive lives; the app's defaults unless a test supplies its own.
     public init(storage: SettingsStorage = UserDefaults.standard) {
         self.storage = storage
-        let (archive, isNewer) = LayoutStore.load(from: storage)
-        self.archive = archive
-        self.isReadOnlyDueToNewerArchive = isNewer
+        let loaded = LayoutStore.load(from: storage)
+        self.archive = loaded.archive
+        self.isReadOnlyDueToNewerArchive = loaded.isFromNewerVersion
     }
 
     // MARK: - Layouts
 
+    /// Every layout, in the order they were added.
     public var layouts: [ZoneLayout] { archive.layouts }
 
+    /// Look a layout up by identity.
+    ///
+    /// - Parameter id: The layout's id.
+    /// - Returns: The layout, or `nil` when it has been deleted.
     public func layout(id: UUID) -> ZoneLayout? {
         archive.layouts.first { $0.id == id }
     }
 
     /// Insert or replace by identity.
+    ///
+    /// - Parameter layout: The layout to store.
     public func save(_ layout: ZoneLayout) {
         guard !isReadOnlyDueToNewerArchive else { return }
+
         if let index = archive.layouts.firstIndex(where: { $0.id == layout.id }) {
             archive.layouts[index] = layout
         } else {
             archive.layouts.append(layout)
         }
+
         persist()
     }
 
@@ -81,8 +113,11 @@ public final class LayoutStore {
     ///
     /// Assignments are cleaned up here rather than left dangling, so a deleted
     /// layout cannot leave a display pointing at nothing.
+    ///
+    /// - Parameter id: The layout to remove.
     public func delete(id: UUID) {
         guard !isReadOnlyDueToNewerArchive else { return }
+
         archive.layouts.removeAll { $0.id == id }
         archive.assignments = archive.assignments.filter { $0.value != id }
         sessionAssignments = sessionAssignments.filter { $0.value != id }
@@ -91,8 +126,14 @@ public final class LayoutStore {
 
     // MARK: - Assignment
 
+    /// Make a layout the one a display uses.
+    ///
+    /// - Parameters:
+    ///   - layoutID: The layout to assign.
+    ///   - display: The display to assign it to.
     public func assign(layoutID: UUID, to display: DisplayIdentity) {
         guard !isReadOnlyDueToNewerArchive else { return }
+
         switch display.source {
         case .uuid:
             archive.assignments[display.key] = layoutID
@@ -103,18 +144,28 @@ public final class LayoutStore {
     }
 
     /// The layout assigned to a display, if it still exists.
+    ///
+    /// - Parameter display: The display to look up.
+    /// - Returns: Its layout, or `nil` when none is assigned.
     public func assignedLayout(for display: DisplayIdentity) -> ZoneLayout? {
         let id: UUID?
+
         switch display.source {
         case .uuid:     id = archive.assignments[display.key]
         case .geometry: id = sessionAssignments[display.key]
         }
+
         guard let id else { return nil }
+
         return layout(id: id)
     }
 
+    /// Leave a display with no layout.
+    ///
+    /// - Parameter display: The display to clear.
     public func clearAssignment(for display: DisplayIdentity) {
         guard !isReadOnlyDueToNewerArchive else { return }
+
         switch display.source {
         case .uuid:
             archive.assignments.removeValue(forKey: display.key)
@@ -125,48 +176,102 @@ public final class LayoutStore {
     }
 
     /// Seed the built-in layouts on a first run.
+    ///
+    /// - Returns: `true` when the built-ins were installed.
     @discardableResult
     public func installBuiltInsIfEmpty() -> Bool {
         guard !isReadOnlyDueToNewerArchive else { return false }
+
         guard archive.layouts.isEmpty else { return false }
+
         archive.layouts = LayoutTemplate.builtIns
         persist()
+
         return true
     }
 
     // MARK: - Persistence
 
-    private static func load(from storage: SettingsStorage) -> (LayoutArchive, Bool) {
-        guard let data = storage.data(forKey: storageKey) else { return (LayoutArchive(), false) }
+    /// Read and validate the stored archive.
+    ///
+    /// - Parameter storage: Where the archive lives.
+    /// - Returns: The archive to start from and whether it must be left untouched on disk.
+    private static func load(from storage: SettingsStorage) -> LoadResult {
+        guard let data = storage.data(forKey: storageKey) else {
+            return LoadResult(archive: LayoutArchive(), isFromNewerVersion: false)
+        }
 
-        // Version first, on its own. See LayoutArchiveVersion.
+        // Version first, on its own. See LayoutArchiveVersion. A failure to
+        // read even the version is not handled here: the full decode below
+        // fails on the same data and reports it.
         if let envelope = try? JSONDecoder().decode(LayoutArchiveVersion.self, from: data),
            envelope.version > LayoutArchive.currentVersion {
-            ZonesLog.error("Zones", "layout archive version \(envelope.version) is newer "
+            ZonesLog.error(logPrefix, "layout archive version \(envelope.version) is newer "
                            + "than \(LayoutArchive.currentVersion); running read-only")
-            return (LayoutArchive(), true)
+
+            return LoadResult(archive: LayoutArchive(), isFromNewerVersion: true)
         }
 
         do {
-            return (try JSONDecoder().decode(LayoutArchive.self, from: data), false)
+            let decoded = try JSONDecoder().decode(LayoutArchive.self, from: data)
+
+            return LoadResult(archive: validated(decoded), isFromNewerVersion: false)
         } catch {
             // Matches AppSettings: unreadable data must not stop the app.
             // Corrupt is not the same as newer — corrupt data is safe to
             // replace, so this path stays writable.
-            ZonesLog.error("Zones", "layout archive unreadable, starting empty: \(error)")
-            return (LayoutArchive(), false)
+            ZonesLog.error(logPrefix, "layout archive unreadable, starting empty: \(error)")
+
+            return LoadResult(archive: LayoutArchive(), isFromNewerVersion: false)
         }
     }
 
+    /// Remove the parts of a decoded archive that the rest of the store
+    /// assumes cannot exist.
+    ///
+    /// The archive is a defaults value anyone can edit. Zone rects and
+    /// indices are already repaired as they decode; what is left is
+    /// structure the store itself relies on: one layout per id, and
+    /// assignments that point at a layout. A second layout with the same id
+    /// could never be reached, saved over or deleted, and an assignment to a
+    /// missing layout already resolves to nothing.
+    ///
+    /// - Parameter archive: The archive as decoded.
+    /// - Returns: The archive with unreachable layouts and dangling assignments dropped.
+    private static func validated(_ archive: LayoutArchive) -> LayoutArchive {
+        var result = archive
+        var seenIDs: Set<UUID> = []
+        result.layouts = archive.layouts.filter { seenIDs.insert($0.id).inserted }
+        result.assignments = archive.assignments.filter { seenIDs.contains($0.value) }
+
+        let duplicateCount = archive.layouts.count - result.layouts.count
+        let danglingCount = archive.assignments.count - result.assignments.count
+
+        if duplicateCount > 0 || danglingCount > 0 {
+            ZonesLog.error(logPrefix, "layout archive repaired: dropped \(duplicateCount) layouts with a "
+                           + "repeated id and \(danglingCount) assignments to missing layouts")
+        }
+
+        return result
+    }
+
+    /// Write the archive back to storage.
     private func persist() {
         guard !isReadOnlyDueToNewerArchive else {
-            ZonesLog.info("Zones", "not writing layouts: stored archive is from a newer version")
+            ZonesLog.info(LayoutStore.logPrefix, "not writing layouts: stored archive is from a newer version")
+
             return
         }
+
         do {
             storage.set(try JSONEncoder().encode(archive) as Any?, forKey: LayoutStore.storageKey)
         } catch {
-            ZonesLog.error("Zones", "layout archive could not be written: \(error)")
+            // Encoding fails only for a rect holding a non-finite number,
+            // which zone clamping does not rule out. Nothing is written, so
+            // the previous archive stays intact on disk; the in-memory
+            // layouts remain usable for this session and the next change
+            // tries the write again.
+            ZonesLog.error(LayoutStore.logPrefix, "layout archive could not be written: \(error)")
         }
     }
 }

@@ -3,76 +3,56 @@ import Carbon.HIToolbox
 
 /// A recorded keyboard shortcut (key code + modifier flags).
 public struct KeyCombo: Codable, Equatable, Sendable {
+    /// The virtual key code of the chord's non-modifier key.
     public var keyCode: UInt16
-    public var modifierFlags: UInt  // Raw value of NSEvent.ModifierFlags
 
-    public var isEmpty: Bool { keyCode == 0 && modifierFlags == 0 }
+    /// The chord's modifiers, as the raw value of `NSEvent.ModifierFlags`.
+    public var modifierFlags: UInt
 
+    /// Whether this is the "no shortcut" value rather than a real chord.
+    public var isEmpty: Bool {
+        keyCode == Self.empty.keyCode && modifierFlags == Self.empty.modifierFlags
+    }
+
+    /// The chord's modifiers in the form AppKit events carry them.
     public var nsModifierFlags: NSEvent.ModifierFlags {
         NSEvent.ModifierFlags(rawValue: modifierFlags)
     }
 
+    /// The "no shortcut" value.
     public static let empty = KeyCombo(keyCode: 0, modifierFlags: 0)
 
-    public init(keyCode: UInt16, modifierFlags: UInt) {
-        self.keyCode = keyCode
-        self.modifierFlags = modifierFlags
-    }
+    /// The four modifiers a shortcut is made of. An event's flags also carry
+    /// caps lock, the numeric pad and device bits, which must not stop a
+    /// chord matching.
+    static let chordModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
 
-    /// Check if an NSEvent matches this shortcut
-    public func matches(_ event: NSEvent) -> Bool {
-        guard !isEmpty else { return false }
-        let mask: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
-        return event.keyCode == keyCode &&
-               event.modifierFlags.intersection(mask) == nsModifierFlags.intersection(mask)
-    }
+    /// What `displayString` shows for the "no shortcut" value.
+    private static let emptyDisplayString = "None"
 
-    /// Checks if a chord is commonly owned by frontmost applications (e.g. ⌘1..9, ⌘T, ⌃Tab).
-    public static func shadowingWarning(for combo: KeyCombo) -> String? {
-        guard !combo.isEmpty else { return nil }
-        let flags = combo.nsModifierFlags.intersection([.command, .control, .option, .shift])
+    /// What `displayString` shows for a key the keyboard layout cannot name.
+    private static let unknownKeyName = "?"
 
-        // ⌘1 through ⌘9 (tab switching in Safari, Chrome, Terminal)
-        let numberKeyCodes: Set<UInt16> = [18, 19, 20, 21, 23, 22, 26, 28, 25]
-        if flags == .command && numberKeyCodes.contains(combo.keyCode) {
-            return "This shortcut is commonly used for tab switching in browsers, Terminal, and Finder."
-        }
+    /// How many UTF-16 units one key press is given room to produce.
+    private static let translatedKeyCapacity = 4
 
-        // ⌃Tab or ⌃⇧Tab (tab cycling in apps)
-        if combo.keyCode == UInt16(kVK_Tab) && (flags == [.control] || flags == [.control, .shift]) {
-            return "This shortcut is commonly used for tab cycling in applications."
-        }
+    /// ⌘1 through ⌘9 switch tabs in Safari, Chrome, Terminal and Finder.
+    private static let tabSwitchingKeyCodes: Set<UInt16> = [
+        UInt16(kVK_ANSI_1), UInt16(kVK_ANSI_2), UInt16(kVK_ANSI_3),
+        UInt16(kVK_ANSI_4), UInt16(kVK_ANSI_5), UInt16(kVK_ANSI_6),
+        UInt16(kVK_ANSI_7), UInt16(kVK_ANSI_8), UInt16(kVK_ANSI_9),
+    ]
 
-        // Standard editing & window keys (⌘W, ⌘Q, ⌘T, ⌘N, ⌘Z, ⌘C, ⌘V, ⌘A)
-        let commonEditingKeyCodes: Set<UInt16> = [
-            UInt16(kVK_ANSI_W), UInt16(kVK_ANSI_Q), UInt16(kVK_ANSI_T),
-            UInt16(kVK_ANSI_N), UInt16(kVK_ANSI_Z), UInt16(kVK_ANSI_C),
-            UInt16(kVK_ANSI_V), UInt16(kVK_ANSI_A)
-        ]
-        if flags == .command && commonEditingKeyCodes.contains(combo.keyCode) {
-            return "This shortcut is a standard macOS system or application shortcut."
-        }
+    /// Standard editing & window keys (⌘W, ⌘Q, ⌘T, ⌘N, ⌘Z, ⌘C, ⌘V, ⌘A).
+    private static let commonEditingKeyCodes: Set<UInt16> = [
+        UInt16(kVK_ANSI_W), UInt16(kVK_ANSI_Q), UInt16(kVK_ANSI_T),
+        UInt16(kVK_ANSI_N), UInt16(kVK_ANSI_Z), UInt16(kVK_ANSI_C),
+        UInt16(kVK_ANSI_V), UInt16(kVK_ANSI_A),
+    ]
 
-        return nil
-    }
-
-    /// Human-readable string (e.g. "⌃⌥⌘1")
-    public var displayString: String {
-        if isEmpty { return "None" }
-        var parts: [String] = []
-        let flags = nsModifierFlags
-        if flags.contains(.control) { parts.append("⌃") }
-        if flags.contains(.option) { parts.append("⌥") }
-        if flags.contains(.shift) { parts.append("⇧") }
-        if flags.contains(.command) { parts.append("⌘") }
-        parts.append(keyCodeToString(keyCode))
-        return parts.joined()
-    }
-}
-
-/// Convert a virtual key code to a display string.
-private func keyCodeToString(_ keyCode: UInt16) -> String {
-    let specialKeys: [UInt16: String] = [
+    /// Keys shown by a fixed name: ones with no printable character, and the
+    /// digits, which should read the same whatever the keyboard layout.
+    private static let fixedKeyNames: [UInt16: String] = [
         UInt16(kVK_Return): "↩",
         UInt16(kVK_Tab): "⇥",
         UInt16(kVK_Space): "Space",
@@ -93,32 +73,139 @@ private func keyCodeToString(_ keyCode: UInt16) -> String {
         UInt16(kVK_ANSI_8): "8",
         UInt16(kVK_ANSI_9): "9",
     ]
-    if let str = specialKeys[keyCode] { return str }
 
-    // Fallback via TISCopyCurrentKeyboardInputSource
-    if let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-       let layoutData = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
-        let dataRef = unsafeBitCast(layoutData, to: CFData.self)
-        let keyLayout = unsafeBitCast(CFDataGetBytePtr(dataRef), to: UnsafePointer<UCKeyboardLayout>.self)
+    /// The symbol shown for each modifier, in the order macOS menus list them.
+    private static let modifierSymbols: [(flag: NSEvent.ModifierFlags, symbol: String)] = [
+        (.control, "⌃"),
+        (.option, "⌥"),
+        (.shift, "⇧"),
+        (.command, "⌘"),
+    ]
+
+    /// A chord from its stored parts.
+    ///
+    /// - Parameters:
+    ///   - keyCode: The virtual key code of the non-modifier key.
+    ///   - modifierFlags: The raw value of the chord's `NSEvent.ModifierFlags`.
+    public init(keyCode: UInt16, modifierFlags: UInt) {
+        self.keyCode = keyCode
+        self.modifierFlags = modifierFlags
+    }
+
+    /// Check if an NSEvent matches this shortcut
+    ///
+    /// - Parameter event: The key event to compare.
+    /// - Returns: Whether the event is this chord. The empty chord matches nothing.
+    public func matches(_ event: NSEvent) -> Bool {
+        guard !isEmpty else {
+            return false
+        }
+
+        let eventModifiers = event.modifierFlags.intersection(Self.chordModifiers)
+
+        return event.keyCode == keyCode && eventModifiers == nsModifierFlags.intersection(Self.chordModifiers)
+    }
+
+    /// Checks if a chord is commonly owned by frontmost applications (e.g. ⌘1..9, ⌘T, ⌃Tab).
+    ///
+    /// - Parameter combo: The chord the user is about to assign.
+    /// - Returns: A sentence saying what the chord would shadow, or nil when
+    ///   nothing common uses it.
+    public static func shadowingWarning(for combo: KeyCombo) -> String? {
+        guard !combo.isEmpty else {
+            return nil
+        }
+
+        let flags = combo.nsModifierFlags.intersection(chordModifiers)
+
+        if flags == .command && tabSwitchingKeyCodes.contains(combo.keyCode) {
+            return "This shortcut is commonly used for tab switching in browsers, Terminal, and Finder."
+        }
+
+        // ⌃Tab or ⌃⇧Tab (tab cycling in apps)
+        if combo.keyCode == UInt16(kVK_Tab) && (flags == [.control] || flags == [.control, .shift]) {
+            return "This shortcut is commonly used for tab cycling in applications."
+        }
+
+        if flags == .command && commonEditingKeyCodes.contains(combo.keyCode) {
+            return "This shortcut is a standard macOS system or application shortcut."
+        }
+
+        return nil
+    }
+
+    /// Human-readable string (e.g. "⌃⌥⌘1")
+    public var displayString: String {
+        guard !isEmpty else {
+            return Self.emptyDisplayString
+        }
+
+        let flags = nsModifierFlags
+        let symbols = Self.modifierSymbols.filter { flags.contains($0.flag) }.map(\.symbol)
+
+        return symbols.joined() + Self.keyName(for: keyCode)
+    }
+
+    /// Convert a virtual key code to a display string.
+    ///
+    /// - Parameter keyCode: The virtual key code to name.
+    /// - Returns: The key's fixed name, else the character the current
+    ///   keyboard layout gives it, else "?".
+    private static func keyName(for keyCode: UInt16) -> String {
+        if let fixedName = fixedKeyNames[keyCode] {
+            return fixedName
+        }
+
+        return layoutKeyName(for: keyCode) ?? unknownKeyName
+    }
+
+    /// Ask the current keyboard layout what character a key produces.
+    ///
+    /// - Parameter keyCode: The virtual key code to translate.
+    /// - Returns: The key's character, uppercased as key caps are printed, or
+    ///   nil when the current input source has no Unicode layout (some input
+    ///   methods do not) or the key produces nothing.
+    private static func layoutKeyName(for keyCode: UInt16) -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let layoutProperty = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+            return nil
+        }
+
+        // The property is a CFData the input source owns: a Get, so it is
+        // taken unretained, and it is only valid while `source` is alive.
+        let layoutData = Unmanaged<CFData>.fromOpaque(layoutProperty).takeUnretainedValue()
+
+        guard let layoutBytes = CFDataGetBytePtr(layoutData) else {
+            return nil
+        }
+
+        let keyboardLayout = UnsafeRawPointer(layoutBytes).assumingMemoryBound(to: UCKeyboardLayout.self)
         var deadKeyState: UInt32 = 0
-        var chars = [UniChar](repeating: 0, count: 4)
+        var characters = [UniChar](repeating: 0, count: translatedKeyCapacity)
         var length = 0
+
         let status = UCKeyTranslate(
-            keyLayout,
+            keyboardLayout,
             keyCode,
             UInt16(kUCKeyActionDisplay),
             0,
             UInt32(LMGetKbdType()),
             OptionBits(kUCKeyTranslateNoDeadKeysBit),
             &deadKeyState,
-            4,
+            translatedKeyCapacity,
             &length,
-            &chars
+            &characters
         )
-        if status == noErr && length > 0 {
-            return String(utf16CodeUnits: chars, count: length).uppercased()
-        }
-    }
 
-    return "?"
+        // `keyboardLayout` points into memory `source` owns, and the compiler
+        // may otherwise release `source` straight after its last mention above,
+        // before the translation has read through the pointer.
+        withExtendedLifetime(source) {}
+
+        guard status == noErr, length > 0 else {
+            return nil
+        }
+
+        return String(utf16CodeUnits: characters, count: length).uppercased()
+    }
 }

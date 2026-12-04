@@ -3,28 +3,97 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
+/// The C callback the keyboard event tap calls for every key-down.
+///
+/// A free function because a `CGEventTapCallBack` is a C function pointer and
+/// cannot capture anything; the manager comes back out of `refcon`.
+///
+/// - Parameters:
+///   - proxy: the tap's proxy, unused.
+///   - type: the event type, or one of the two "tap disabled" notices.
+///   - event: the key event itself.
+///   - refcon: the unretained `HotKeyManager` handed over in `start()`.
+/// - Returns: the event to pass on, or nil to swallow it.
+private func hotKeyTapCallback(proxy: CGEventTapProxy,
+                               type: CGEventType,
+                               event: CGEvent,
+                               refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+
+    // Unretained on both sides: the manager owns the tap and invalidates it in
+    // `stop()`, which `deinit` calls, so the tap never outlives the pointer.
+    let manager = Unmanaged<HotKeyManager>.fromOpaque(refcon).takeUnretainedValue()
+
+    guard manager.shouldSwallow(type: type, event: event) else { return Unmanaged.passUnretained(event) }
+
+    return nil
+}
+
 /// Manages global keyboard shortcuts for snapping the focused window:
 /// - Move focused window to zone N (⌃⌥⌘1–9)
 /// - Cycle to next / previous zone (⌃⌥⌘→ / ⌃⌥⌘←)
 /// - Move to matching zone on next display (⌃⌥⌘↑ / ⌃⌥⌘↓)
 /// - Open the zone editor (⌃⌥⌘`)
-public class HotKeyManager {
+///
+/// A class because the event tap holds it through `Unmanaged` and `deinit`
+/// has to tear the tap down.
+public final class HotKeyManager {
+    /// Virtual key codes of the keys Zones listens for.
+    private enum KeyCode {
+        /// kVK_LeftArrow.
+        static let leftArrow: UInt16 = 123
+        /// kVK_RightArrow.
+        static let rightArrow: UInt16 = 124
+        /// kVK_DownArrow.
+        static let downArrow: UInt16 = 125
+        /// kVK_UpArrow.
+        static let upArrow: UInt16 = 126
+    }
+
+    /// The window a shortcut acts on, with the display and layout it sits in.
+    private struct SnapTarget {
+        let window: AXUIElement
+        let screen: NSScreen
+        let layout: ZoneLayout
+    }
+
+    /// kVK_ANSI_Grave.
+    static let graveKeyCode: UInt16 = 50
+
+    /// The zone each number key selects, by virtual key code. The codes are
+    /// not in numeric order: 18–21 are 1–4, 23 is 5, 22 is 6, 26 is 7, 28 is 8
+    /// and 25 is 9.
+    private static let zoneIndexByNumberKeyCode: [UInt16: Int] = [
+        18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8
+    ]
+
+    /// The modifiers every Zones shortcut carries.
+    private static let shortcutModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
+
+    /// The modifiers compared against `shortcutModifiers`. Shift is included
+    /// so that ⌃⌥⌘⇧1 is not mistaken for ⌃⌥⌘1.
+    private static let comparedModifiers: NSEvent.ModifierFlags = [.control, .option, .command, .shift]
+
+    /// Step of a shortcut that moves forward (next zone, next display).
+    private static let forward = 1
+
+    /// Step of a shortcut that moves backward (previous zone, previous display).
+    private static let backward = -1
+
+    private static let logCategory = "HotKey"
+
     public var snapper: WindowSnapper = WindowSnapper()
 
     // Test seams
-    public var focusedWindowProvider: () -> AXUIElement? = {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
-        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
-        var windowRef: AnyObject?
-        let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef)
-        guard result == .success, let element = windowRef else { return nil }
-        return (element as! AXUIElement)
-    }
-
+    public var focusedWindowProvider: () -> AXUIElement? = HotKeyManager.systemFocusedWindow
     public var screensProvider: () -> [NSScreen] = { NSScreen.screens }
     public var windowFrameProvider: (AXUIElement) -> CGRect? = { AccessibilityElement($0).frame }
     public var isFullScreenProvider: (AXUIElement) -> Bool = { AccessibilityElement($0).isFullScreen }
     public var layoutProvider: ((DisplayIdentity) -> ZoneLayout?)?
+
+    /// Seam: the padding and gap zones are resolved with. Injected so the
+    /// snapping arithmetic does not reach for the settings store itself.
+    public var spacingProvider: () -> ZoneSpacing = { ZoneSpacing(settings: Settings.shared.current) }
 
     /// Opens the zone editor (⌃⌥⌘`).
     ///
@@ -34,17 +103,27 @@ public class HotKeyManager {
     /// Zones' ⌃⌥⌘ family instead. Nil leaves the key to the frontmost app.
     public var onOpenEditor: (() -> Void)?
 
-    /// kVK_ANSI_Grave.
-    static let graveKeyCode: UInt16 = 50
-
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var suspensionObserver: NSObjectProtocol?
 
+    /// True while the shortcut recorder is capturing keys, so that the very
+    /// combination being recorded is not acted on and swallowed.
     public var isSuspended: Bool = false
 
+    /// Creates a manager that listens for nothing until `start()` is called.
     public init() {}
 
+    /// Tears the tap down, because the tap holds this object unretained and
+    /// must not call back into freed memory.
+    deinit {
+        stop()
+    }
+
+    /// Installs the keyboard event tap and begins acting on shortcuts.
+    ///
+    /// Safe to call again: any earlier tap is removed first. Without
+    /// Accessibility trust the tap cannot be created and shortcuts stay off.
     public func start() {
         stop()
 
@@ -53,36 +132,19 @@ public class HotKeyManager {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            self?.isSuspended = note.userInfo?["suspended"] as? Bool ?? false
+            self?.updateSuspension(from: note)
         }
 
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: 1 << CGEventType.keyDown.rawValue,
-            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-                let manager = Unmanaged<HotKeyManager>.fromOpaque(refcon).takeUnretainedValue()
-
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let tap = manager.eventTap {
-                        CGEvent.tapEnable(tap: tap, enable: true)
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
-
-                guard !manager.isSuspended, let nsEvent = NSEvent(cgEvent: event) else {
-                    return Unmanaged.passUnretained(event)
-                }
-
-                let consumed = manager.handleKeyEvent(nsEvent)
-                return consumed ? nil : Unmanaged.passUnretained(event)
-            },
-            userInfo: refcon
+            callback: hotKeyTapCallback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
-            ZonesLog.error("HotKey", "Could not create hotkey event tap — shortcuts inactive")
+            ZonesLog.error(Self.logCategory, "Could not create hotkey event tap — shortcuts inactive")
+
             return
         }
 
@@ -93,15 +155,18 @@ public class HotKeyManager {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
+    /// Removes the event tap and stops listening for the recorder's notices.
     public func stop() {
-        if let o = suspensionObserver {
-            NotificationCenter.default.removeObserver(o)
+        if let observer = suspensionObserver {
+            NotificationCenter.default.removeObserver(observer)
             suspensionObserver = nil
         }
+
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             runLoopSource = nil
         }
+
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -109,138 +174,257 @@ public class HotKeyManager {
         }
     }
 
+    /// Acts on a key event if it is one of Zones' shortcuts.
+    ///
+    /// - Parameter event: a key-down event.
+    /// - Returns: true when the event was a shortcut and something was done
+    ///   with it, so the caller should swallow it; false leaves the key to
+    ///   the frontmost app.
     @discardableResult
     public func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let defaultModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
-        let mods = event.modifierFlags.intersection([.control, .option, .command, .shift])
-        guard mods == defaultModifiers else { return false }
+        let modifiers = event.modifierFlags.intersection(Self.comparedModifiers)
 
-        // Number keys 1-9: keyCode 18-21 = 1-4, 23 = 5, 22 = 6, 26 = 7, 28 = 8, 25 = 9
-        let numberKeys: [UInt16: Int] = [
-            18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8
-        ]
+        guard modifiers == Self.shortcutModifiers else { return false }
 
-        if let zoneIndex = numberKeys[event.keyCode] {
+        if let zoneIndex = Self.zoneIndexByNumberKeyCode[event.keyCode] {
             return snapFocusedWindow(toZoneIndex: zoneIndex)
         }
 
-        // Grave (`): open the zone editor, as Super+` does on PineOS.
-        if event.keyCode == Self.graveKeyCode {
-            guard let onOpenEditor else { return false }
-            onOpenEditor()
-            return true
-        }
+        switch event.keyCode {
+        case Self.graveKeyCode:
+            return openEditor()
 
-        // Left arrow (123) / Right arrow (124)
-        if event.keyCode == 123 {
-            return cycleFocusedWindow(direction: -1)
-        } else if event.keyCode == 124 {
-            return cycleFocusedWindow(direction: 1)
-        }
+        case KeyCode.leftArrow:
+            return cycleFocusedWindow(direction: Self.backward)
 
-        // Up arrow (126) / Down arrow (125): Next / Previous display
-        if event.keyCode == 126 || event.keyCode == 125 {
-            let direction = event.keyCode == 126 ? 1 : -1
-            return moveFocusedWindowToDisplay(direction: direction)
-        }
+        case KeyCode.rightArrow:
+            return cycleFocusedWindow(direction: Self.forward)
 
-        return false
+        case KeyCode.upArrow:
+            return moveFocusedWindowToDisplay(direction: Self.forward)
+
+        case KeyCode.downArrow:
+            return moveFocusedWindowToDisplay(direction: Self.backward)
+
+        default:
+            return false
+        }
     }
 
     // MARK: - Snapping Logic
 
+    /// Snaps the focused window into one zone of its display's layout.
+    ///
+    /// - Parameter index: zero-based index of the zone.
+    /// - Returns: false when there is no window to move or no such zone.
     public func snapFocusedWindow(toZoneIndex index: Int) -> Bool {
-        guard let (windowElement, screen, layout) = currentTargetContext() else { return false }
-        guard index >= 0 && index < layout.zones.count else { return false }
+        guard let target = currentSnapTarget() else { return false }
 
-        let targetRect = resolveRect(forZoneIndex: index, in: screen, layout: layout)
-        snapper.snap(element: windowElement, to: targetRect)
+        guard let zoneFrame = zoneFrame(at: index, on: target.screen, layout: target.layout) else { return false }
+
+        snapper.snap(element: target.window, to: zoneFrame)
+
         return true
     }
 
+    /// Moves the focused window to the next or previous zone, wrapping round.
+    ///
+    /// - Parameter direction: 1 for the next zone, -1 for the previous one.
+    /// - Returns: false when there is no window to move or no zone to move to.
     public func cycleFocusedWindow(direction: Int) -> Bool {
-        guard let (windowElement, screen, layout) = currentTargetContext() else { return false }
-        guard !layout.zones.isEmpty else { return false }
+        guard let target = currentSnapTarget() else { return false }
 
-        let currentZoneIndex = currentZoneIndex(for: windowElement, in: screen, layout: layout)
-        let count = layout.zones.count
+        let count = target.layout.zones.count
+
+        guard count > 0 else { return false }
+
         let nextIndex: Int
-        if let cur = currentZoneIndex {
-            nextIndex = (cur + direction + count) % count
+
+        if let current = currentZoneIndex(for: target.window, on: target.screen, layout: target.layout) {
+            nextIndex = (current + direction + count) % count
+        } else if direction > 0 {
+            nextIndex = 0
         } else {
-            nextIndex = direction > 0 ? 0 : count - 1
+            nextIndex = count - 1
         }
 
-        let targetRect = resolveRect(forZoneIndex: nextIndex, in: screen, layout: layout)
-        snapper.snap(element: windowElement, to: targetRect)
+        guard let zoneFrame = zoneFrame(at: nextIndex, on: target.screen, layout: target.layout) else { return false }
+
+        snapper.snap(element: target.window, to: zoneFrame)
+
         return true
     }
 
+    /// Moves the focused window to the zone with the same index on the next
+    /// or previous display.
+    ///
+    /// - Parameter direction: 1 for the next display, -1 for the previous one.
+    /// - Returns: false when there is one display only, or the other display
+    ///   has no layout to snap into.
     public func moveFocusedWindowToDisplay(direction: Int) -> Bool {
-        guard let (windowElement, currentScreen, currentLayout) = currentTargetContext() else { return false }
+        guard let target = currentSnapTarget() else { return false }
+
         let screens = screensProvider()
-        guard screens.count > 1 else { return false }
 
-        guard let curScreenIdx = screens.firstIndex(of: currentScreen) else { return false }
-        let nextScreenIdx = (curScreenIdx + direction + screens.count) % screens.count
-        let targetScreen = screens[nextScreenIdx]
+        guard screens.count > 1, let currentScreenIndex = screens.firstIndex(of: target.screen) else { return false }
 
-        let targetIdentity = DisplayIdentity.forScreen(targetScreen)
-        guard let targetLayout = layoutProvider?(targetIdentity) else { return false }
-        guard !targetLayout.zones.isEmpty else { return false }
+        let targetScreen = screens[(currentScreenIndex + direction + screens.count) % screens.count]
 
-        // Find current zone index or default to 0
-        let curZoneIdx = currentZoneIndex(for: windowElement, in: currentScreen, layout: currentLayout) ?? 0
+        guard let targetLayout = layoutProvider?(DisplayIdentity.forScreen(targetScreen)),
+              !targetLayout.zones.isEmpty else { return false }
+
+        // A window in no zone goes to the first one.
+        let currentIndex = currentZoneIndex(for: target.window, on: target.screen, layout: target.layout) ?? 0
 
         // Clamps to last zone if target layout is shorter
-        let clampedIdx = min(curZoneIdx, targetLayout.zones.count - 1)
+        let clampedIndex = min(currentIndex, targetLayout.zones.count - 1)
 
-        let targetRect = resolveRect(forZoneIndex: clampedIdx, in: targetScreen, layout: targetLayout)
-        snapper.snap(element: windowElement, to: targetRect)
+        guard let zoneFrame = zoneFrame(at: clampedIndex, on: targetScreen, layout: targetLayout) else { return false }
+
+        snapper.snap(element: target.window, to: zoneFrame)
+
         return true
+    }
+
+    // MARK: - Event Tap
+
+    /// Decides what the event tap does with one event.
+    ///
+    /// The system switches a tap off when its callback is slow or the user
+    /// input it sees looks suspicious, and tells the tap so through the same
+    /// callback. Left alone, every shortcut would be dead until relaunch, so
+    /// the tap is switched straight back on.
+    ///
+    /// - Parameters:
+    ///   - type: the event type, or one of the two "tap disabled" notices.
+    ///   - event: the key event.
+    /// - Returns: true only when the event was a Zones shortcut that was
+    ///   acted on; everything else must reach the frontmost app.
+    fileprivate func shouldSwallow(type: CGEventType, event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            reenableTap()
+
+            return false
+        }
+
+        guard type == .keyDown, !isSuspended, let keyEvent = NSEvent(cgEvent: event) else { return false }
+
+        return handleKeyEvent(keyEvent)
+    }
+
+    /// Switches the tap back on after the system disabled it.
+    private func reenableTap() {
+        guard let tap = eventTap else { return }
+
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    /// Takes the suspended flag from the shortcut recorder's notification.
+    ///
+    /// - Parameter note: a `.hotKeyInterceptionChanged` notification. One
+    ///   without the flag resumes shortcuts, so a malformed post cannot leave
+    ///   them off for good.
+    private func updateSuspension(from note: Notification) {
+        isSuspended = note.userInfo?[ShortcutRecorderView.suspendedUserInfoKey] as? Bool ?? false
     }
 
     // MARK: - Helpers
 
-    private func currentTargetContext() -> (AXUIElement, NSScreen, ZoneLayout)? {
-        guard let windowElement = focusedWindowProvider() else { return nil }
-        guard !isFullScreenProvider(windowElement) else { return nil }
-        guard let frame = windowFrameProvider(windowElement) else { return nil }
+    /// Runs the editor callback, if there is one.
+    ///
+    /// - Returns: false when nothing opens the editor, so that the grave key
+    ///   is not swallowed for no effect.
+    private func openEditor() -> Bool {
+        guard let onOpenEditor else { return false }
 
-        let windowCenter = CGPoint(x: frame.midX, y: frame.midY)
+        onOpenEditor()
+
+        return true
+    }
+
+    /// The focused window of the frontmost application, asked of the
+    /// Accessibility API.
+    ///
+    /// - Returns: nil when no app is frontmost, the app has no focused window
+    ///   or it does not answer.
+    private static func systemFocusedWindow() -> AXUIElement? {
+        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return nil }
+
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var windowRef: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef)
+
+        guard status == .success,
+              let window = windowRef,
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+
+        // A Core Foundation type cannot be cast conditionally; the type-ID
+        // check above is what makes this downcast safe.
+        return unsafeDowncast(window, to: AXUIElement.self)
+    }
+
+    /// Works out which window a shortcut applies to and where it is.
+    ///
+    /// - Returns: nil when there is no focused window, it is full screen (a
+    ///   full-screen window lives in its own Space and must not be resized),
+    ///   or its display has no layout.
+    private func currentSnapTarget() -> SnapTarget? {
+        guard let window = focusedWindowProvider(), !isFullScreenProvider(window) else { return nil }
+
+        guard let frame = windowFrameProvider(window) else { return nil }
+
         let screens = screensProvider()
-        guard let screen = screens.first(where: {
-            let appKitOrigin = CoordinateConverter.cgToAppKit(windowCenter)
-            return $0.frame.contains(appKitOrigin)
-        }) ?? screens.first else {
+        let centerInAppKit = CoordinateConverter.cgToAppKit(CGPoint(x: frame.midX, y: frame.midY))
+
+        // A window whose centre is on no display falls back to the first one.
+        guard let screen = screens.first(where: { $0.frame.contains(centerInAppKit) }) ?? screens.first else {
             return nil
         }
 
-        let identity = DisplayIdentity.forScreen(screen)
-        guard let layout = layoutProvider?(identity) else { return nil }
+        guard let layout = layoutProvider?(DisplayIdentity.forScreen(screen)) else { return nil }
 
-        return (windowElement, screen, layout)
+        return SnapTarget(window: window, screen: screen, layout: layout)
     }
 
-    private func currentZoneIndex(for windowElement: AXUIElement, in screen: NSScreen, layout: ZoneLayout) -> Int? {
-        guard let frame = windowFrameProvider(windowElement) else { return nil }
+    /// The zone the window's centre currently lies in.
+    ///
+    /// - Parameters:
+    ///   - window: the window to locate.
+    ///   - screen: the display whose zones are tested.
+    ///   - layout: the layout on that display.
+    /// - Returns: the zone's index, or nil when the centre is in no zone.
+    private func currentZoneIndex(for window: AXUIElement, on screen: NSScreen, layout: ZoneLayout) -> Int? {
+        guard let frame = windowFrameProvider(window) else { return nil }
+
         let center = CGPoint(x: frame.midX, y: frame.midY)
+        let zones = zoneFrames(on: screen, layout: layout).enumerated().map { (index: $0, rect: $1) }
 
-        let spacing = ZoneSpacing(settings: Settings.shared.current)
-        let resolvedAppKit = ZoneResolver.resolveAll(layout, in: screen.visibleFrame, spacing: spacing)
-        let cgZones: [(index: Int, rect: CGRect)] = resolvedAppKit.enumerated().map {
-            (index: $0, rect: CoordinateConverter.appKitToCG($1))
-        }
-
-        return ZoneHitTester.hitTest(point: center, zones: cgZones)?.primaryIndex
+        return ZoneHitTester.hitTest(point: center, zones: zones)?.primaryIndex
     }
 
-    private func resolveRect(forZoneIndex index: Int, in screen: NSScreen, layout: ZoneLayout) -> CGRect {
-        let spacing = ZoneSpacing(settings: Settings.shared.current)
-        let resolvedAppKit = ZoneResolver.resolveAll(layout, in: screen.visibleFrame, spacing: spacing)
-        let appKitRect = resolvedAppKit[index]
-        return CoordinateConverter.appKitToCG(appKitRect)
+    /// The frame of one zone, in CG screen coordinates.
+    ///
+    /// - Parameters:
+    ///   - index: zero-based index of the zone.
+    ///   - screen: the display the layout is resolved on.
+    ///   - layout: the layout holding the zone.
+    /// - Returns: nil when the layout has no zone at that index.
+    private func zoneFrame(at index: Int, on screen: NSScreen, layout: ZoneLayout) -> CGRect? {
+        let frames = zoneFrames(on: screen, layout: layout)
+
+        guard frames.indices.contains(index) else { return nil }
+
+        return frames[index]
     }
 
-    deinit { stop() }
+    /// Every zone of a layout resolved on a display, in CG screen coordinates.
+    ///
+    /// - Parameters:
+    ///   - screen: the display whose visible frame the zones divide.
+    ///   - layout: the layout to resolve.
+    /// - Returns: one frame per zone, in the layout's order.
+    private func zoneFrames(on screen: NSScreen, layout: ZoneLayout) -> [CGRect] {
+        ZoneResolver.resolveAll(layout, in: screen.visibleFrame, spacing: spacingProvider())
+            .map { CoordinateConverter.appKitToCG($0) }
+    }
 }
