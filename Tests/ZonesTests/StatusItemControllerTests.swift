@@ -95,7 +95,16 @@ final class StatusItemControllerTests: XCTestCase {
         }
 
         for item in actionable {
-            XCTAssertNotNil(item.action, "\(item.title) does nothing")
+            guard let action = item.action else {
+                XCTFail("\(item.title) does nothing")
+                continue
+            }
+
+            XCTAssertTrue(item.isEnabled, "\(item.title) is disabled")
+
+            // A nil target goes up the responder chain, as Quit's does.
+            XCTAssertNotNil(NSApplication.shared.target(forAction: action, to: item.target, from: item),
+                            "nothing handles \(item.title)")
         }
 
         let settings = controller.menu.items.first { $0.title.hasPrefix("Settings") }

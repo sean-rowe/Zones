@@ -20,6 +20,10 @@ final class GeneralSettingsPane: NSView, SettingsPane {
     /// Overlay opacity is stored as 0...1 and shown as a percentage.
     private static let percent: Double = 100
 
+    /// Width of the opacity slider, in points. A horizontal slider has no
+    /// width of its own, so without one it takes whatever the stack gives it.
+    static let opacitySliderWidth: CGFloat = 200
+
     let title = "General"
 
     let dragModifierPopUp = NSPopUpButton()
@@ -156,6 +160,7 @@ final class GeneralSettingsPane: NSView, SettingsPane {
     private func layOut() {
         let opacityControls = NSStackView(views: [opacitySlider, opacityLabel])
         opacityControls.spacing = SettingsLayout.labelSpacing
+        opacitySlider.widthAnchor.constraint(equalToConstant: Self.opacitySliderWidth).isActive = true
 
         SettingsLayout.fill(self, with: [
             SettingsLayout.header("Dragging"),

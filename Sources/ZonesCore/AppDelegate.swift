@@ -28,7 +28,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Accessory: menu bar only, no Dock icon, and the app never steals focus
         // on launch. LSUIElement in Info.plist says the same for a bundled build;
         // setting it here covers `swift run` during development too.
-        NSApp.setActivationPolicy(.accessory)
+        NSApplication.shared.setActivationPolicy(.accessory)
 
         // Offer the move before anything else: an Accessibility grant made from
         // a translocated path does not survive the move, so asking afterwards

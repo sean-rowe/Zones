@@ -12,6 +12,12 @@ final class SettingsWindowTests: XCTestCase {
     private static let alpha = ExcludableApp(bundleIdentifier: "com.example.alpha", name: "Alpha")
     private static let beta = ExcludableApp(bundleIdentifier: "com.example.beta", name: "Beta")
 
+    /// A different app that happens to have Alpha's name.
+    private static let otherAlpha = ExcludableApp(bundleIdentifier: "com.example.other-alpha", name: "Alpha")
+
+    /// How far a laid-out width may differ from the one asked for.
+    private static let layoutAccuracy: CGFloat = 0.5
+
     /// An opacity a slider can be set to, and the percentage it reads as.
     private static let sliderOpacity = 0.6
     private static let sliderOpacityLabel = "60%"
@@ -20,6 +26,9 @@ final class SettingsWindowTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+
+        // Presenting activates the app, which needs one to exist.
+        _ = NSApplication.shared
         settings = Settings(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter())
     }
 
@@ -102,6 +111,16 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertEqual(pane.opacitySlider.maxValue, 1)
     }
 
+    func testTheOpacitySliderKeepsItsWidthWhenLaidOut() throws {
+        let controller = SettingsWindowController(settings: settings)
+        let general = try XCTUnwrap(controller.panes.first as? GeneralSettingsPane)
+
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(general.opacitySlider.frame.width, GeneralSettingsPane.opacitySliderWidth,
+                       accuracy: Self.layoutAccuracy)
+    }
+
     // MARK: - Excluded apps (AC4)
 
     func testTheAddMenuOffersRunningAppsNotYetExcluded() {
@@ -111,6 +130,48 @@ final class SettingsWindowTests: XCTestCase {
 
         XCTAssertEqual(pane.addPopUp.itemArray.compactMap { $0.representedObject as? String },
                        [Self.beta.bundleIdentifier])
+    }
+
+    func testTwoAppsWithTheSameNameAreBothOffered() {
+        let pane = makeExcludedAppsPane { [Self.alpha, Self.otherAlpha] }
+
+        XCTAssertEqual(offeredIdentifiers(in: pane), [Self.alpha.bundleIdentifier, Self.otherAlpha.bundleIdentifier])
+        XCTAssertEqual(Set(pane.addPopUp.itemTitles).count, pane.addPopUp.numberOfItems,
+                       "two items share a title, so the user cannot tell them apart")
+    }
+
+    func testAnAppRunningTwiceIsOfferedOnce() {
+        let pane = makeExcludedAppsPane { [Self.alpha, Self.alpha] }
+
+        XCTAssertEqual(offeredIdentifiers(in: pane), [Self.alpha.bundleIdentifier])
+    }
+
+    func testTheAddMenuListsAppsStartedAfterThePaneOpened() throws {
+        var running = [Self.alpha]
+        let pane = makeExcludedAppsPane { running }
+        let menu = try XCTUnwrap(pane.addPopUp.menu)
+
+        running.append(Self.beta)
+        menu.delegate?.menuNeedsUpdate?(menu)
+
+        XCTAssertEqual(offeredIdentifiers(in: pane), [Self.alpha.bundleIdentifier, Self.beta.bundleIdentifier])
+    }
+
+    func testWithNothingToAddTheMenuSaysSo() throws {
+        settings.update {
+            $0.excludedBundleIdentifiers = [Self.alpha.bundleIdentifier, Self.beta.bundleIdentifier]
+        }
+
+        let pane = makeExcludedAppsPane()
+
+        // Validate the items as AppKit does before showing the menu.
+        pane.addPopUp.menu?.update()
+        let placeholder = try XCTUnwrap(pane.addPopUp.lastItem)
+
+        XCTAssertTrue(pane.addPopUp.isEnabled, "the menu still opens, to say why it is empty")
+        XCTAssertEqual(placeholder.title, ExcludedAppsSettingsPane.nothingToAddTitle)
+        XCTAssertFalse(placeholder.isEnabled)
+        XCTAssertTrue(offeredIdentifiers(in: pane).isEmpty)
     }
 
     func testAddingARunningAppExcludesIt() {
@@ -196,6 +257,10 @@ final class SettingsWindowTests: XCTestCase {
         controller.present()
         defer { controller.close() }
 
+        // The first pass leaves the tab bar blank in the first picture; draw
+        // the window once before capturing.
+        controller.window?.displayIfNeeded()
+
         for (index, pane) in controller.panes.enumerated() {
             tabView.selectTabViewItem(at: index)
             tabView.layoutSubtreeIfNeeded()
@@ -223,15 +288,23 @@ final class SettingsWindowTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// An Excluded Apps pane offering Alpha and Beta as the running apps.
+    /// An Excluded Apps pane offering the given running apps.
     ///
+    /// - Parameter runningApps: The apps running, Alpha and Beta when nil.
     /// - Returns: The pane.
-    private func makeExcludedAppsPane() -> ExcludedAppsSettingsPane {
-        let apps = [Self.alpha, Self.beta]
-        let names = Dictionary(uniqueKeysWithValues: apps.map { ($0.bundleIdentifier, $0.name) })
+    private func makeExcludedAppsPane(runningApps: (() -> [ExcludableApp])? = nil) -> ExcludedAppsSettingsPane {
+        let names = [Self.alpha.bundleIdentifier: Self.alpha.name, Self.beta.bundleIdentifier: Self.beta.name]
 
-        return ExcludedAppsSettingsPane(settings: settings, runningApps: { apps },
+        return ExcludedAppsSettingsPane(settings: settings, runningApps: runningApps ?? { [Self.alpha, Self.beta] },
                                         appName: { names[$0] ?? $0 })
+    }
+
+    /// The bundle identifiers the Add menu offers, in menu order.
+    ///
+    /// - Parameter pane: The Excluded Apps pane.
+    /// - Returns: One identifier per app item.
+    private func offeredIdentifiers(in pane: ExcludedAppsSettingsPane) -> [String] {
+        pane.addPopUp.itemArray.compactMap { $0.representedObject as? String }
     }
 
     /// Picks a modifier in a modifier menu and sends the menu's action.

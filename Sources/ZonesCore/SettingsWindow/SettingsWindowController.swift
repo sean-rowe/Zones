@@ -69,7 +69,7 @@ final class SettingsWindowController: NSWindowController {
     /// first; otherwise the window would open behind the frontmost app.
     func present() {
         panes.forEach { $0.reloadFromSettings() }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 }

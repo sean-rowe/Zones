@@ -169,7 +169,7 @@ public final class StatusItemController {
     ///
     /// - Parameter sender: The status item's button.
     @objc private func iconClicked(_ sender: Any?) {
-        let event = NSApp.currentEvent
+        let event = NSApplication.shared.currentEvent
         handleClick(type: event?.type, modifiers: event?.modifierFlags ?? [])
     }
 
