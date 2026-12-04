@@ -1,0 +1,402 @@
+import XCTest
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+@testable import ZonesCore
+
+/// ZONES-218: the workspace store, the activator's edge cases, the
+/// Workspaces settings tab and the save prompt.
+final class WorkspaceProfileTests: XCTestCase {
+    private static let display = ScreenGeometry(
+        identity: DisplayIdentity(key: "only-display", source: .uuid),
+        frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+        visibleFrame: CGRect(x: 0, y: 0, width: 1920, height: 1055)
+    )
+
+    private static let terminal = "com.apple.Terminal"
+    private static let notes = "com.apple.Notes"
+    private static let columns = 3
+    private static let commandOptionW = KeyCombo(keyCode: UInt16(kVK_ANSI_W),
+                                                 modifierFlags: NSEvent.ModifierFlags([.command, .option]).rawValue)
+
+    private var storage: InMemorySettingsStorage!
+    private var store: WorkspaceProfileStore!
+    private var settings: Settings!
+    private var layouts: LayoutStore!
+    private var layout: ZoneLayout!
+    private var assignmentsURL: URL!
+    private var windows: [WindowInfo] = []
+    private var launchable: Set<String> = []
+    private var launched: [String] = []
+    private var moved: [String] = []
+
+    override func setUp() {
+        super.setUp()
+        storage = InMemorySettingsStorage()
+        store = WorkspaceProfileStore(storage: storage, notificationCenter: NotificationCenter())
+        settings = Settings(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter())
+        layouts = LayoutStore(storage: InMemorySettingsStorage())
+        layout = LayoutTemplate.columns(Self.columns)
+        layouts.save(layout)
+        layouts.assign(layoutID: layout.id, to: Self.display.identity)
+        assignmentsURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("workspace_profile_tests_\(UUID().uuidString).json")
+        windows = []
+        launchable = []
+        launched = []
+        moved = []
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: assignmentsURL)
+        super.tearDown()
+    }
+
+    // MARK: - Store
+
+    func testSavedProfilesAreThereAfterARelaunch() {
+        let profile = makeProfile(placing: [Self.terminal], shortcut: Self.commandOptionW)
+        store.save(profile)
+
+        let reopened = WorkspaceProfileStore(storage: storage, notificationCenter: NotificationCenter())
+
+        XCTAssertEqual(reopened.profiles, [profile])
+    }
+
+    func testSavingAProfileAgainReplacesIt() {
+        var profile = makeProfile(placing: [Self.terminal])
+        store.save(profile)
+        profile.name = "Renamed"
+        store.save(profile)
+
+        XCTAssertEqual(store.profiles.map(\.name), ["Renamed"])
+    }
+
+    func testDeletingAProfileForgetsIt() {
+        let profile = makeProfile(placing: [Self.terminal])
+        store.save(profile)
+        store.delete(id: profile.id)
+
+        XCTAssertTrue(store.profiles.isEmpty)
+        XCTAssertTrue(WorkspaceProfileStore(storage: storage, notificationCenter: NotificationCenter()).profiles.isEmpty)
+    }
+
+    func testUnreadableProfilesAreSetAsideNotOverwritten() throws {
+        let unreadable = Data("not profiles".utf8)
+        storage.set(unreadable, forKey: WorkspaceProfileStore.storageKey)
+
+        let opened = WorkspaceProfileStore(storage: storage, notificationCenter: NotificationCenter())
+        opened.save(makeProfile(placing: [Self.terminal]))
+
+        XCTAssertEqual(storage.data(forKey: WorkspaceProfileStore.unreadableStorageKey), unreadable)
+        XCTAssertEqual(opened.profiles.count, 1)
+    }
+
+    func testOnlyAProfilesOwnShortcutFindsIt() throws {
+        let withShortcut = makeProfile(placing: [Self.terminal], shortcut: Self.commandOptionW)
+        store.save(makeProfile(placing: [Self.notes]))
+        store.save(withShortcut)
+
+        XCTAssertEqual(store.profile(forShortcut: try keyDown(Self.commandOptionW))?.id, withShortcut.id)
+        XCTAssertNil(store.profile(forShortcut: try keyDown(KeyCombo(keyCode: UInt16(kVK_ANSI_X),
+                                                                     modifierFlags: Self.commandOptionW.modifierFlags))))
+    }
+
+    func testChangesAreAnnounced() {
+        let announced = expectation(forNotification: .workspaceProfilesDidChange, object: store,
+                                    notificationCenter: store.notificationCenter)
+
+        store.save(makeProfile(placing: [Self.terminal]))
+
+        wait(for: [announced], timeout: 1)
+    }
+
+    // MARK: - Activator edge cases
+
+    func testAPlacementOnADisplayThatIsNotAttachedIsSkipped() {
+        let elsewhere = DisplayIdentity(key: "unplugged", source: .uuid)
+        let profile = WorkspaceProfile(
+            name: "Away",
+            displayLayouts: [ProfileDisplayLayout(display: elsewhere, layoutID: layout.id)],
+            placements: [ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.terminal),
+                                          display: elsewhere, zoneIndices: [0])]
+        )
+        open(Self.terminal)
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(activation.skipped, profile.placements)
+        XCTAssertTrue(moved.isEmpty)
+    }
+
+    func testAPlacementWhoseLayoutWasDeletedIsSkippedAndTheDisplayKeepsItsLayout() {
+        let profile = makeProfile(placing: [Self.terminal])
+        layouts.save(LayoutTemplate.columns(Self.columns))
+        layouts.delete(id: layout.id)
+        let current = layouts.layouts[0]
+        layouts.assign(layoutID: current.id, to: Self.display.identity)
+        open(Self.terminal)
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(activation.skipped, profile.placements)
+        XCTAssertEqual(layouts.assignedLayout(for: Self.display.identity)?.id, current.id)
+    }
+
+    func testAZoneTheLayoutNoLongerHasIsSkipped() {
+        let profile = WorkspaceProfile(
+            name: "Wide",
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: [ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.terminal),
+                                          display: Self.display.identity, zoneIndices: [Self.columns])]
+        )
+        open(Self.terminal)
+
+        XCTAssertEqual(makeActivator().activate(profile).skipped, profile.placements)
+    }
+
+    func testAMissingAppNamedTwiceIsOpenedOnce() {
+        launchable = [Self.notes]
+        var profile = makeProfile(placing: [Self.notes, Self.notes])
+        profile.launchesMissingApps = true
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(launched, [Self.notes])
+        XCTAssertEqual(activation.launching.count, 1)
+        XCTAssertEqual(activation.skipped.count, 1)
+    }
+
+    func testAMissingAppThatIsNotInstalledIsSkipped() {
+        var profile = makeProfile(placing: [Self.notes])
+        profile.launchesMissingApps = true
+
+        let activation = makeActivator().activate(profile)
+
+        XCTAssertEqual(activation.skipped, profile.placements)
+    }
+
+    func testRestoringRemembersEachMovedWindowsZone() throws {
+        let profile = makeProfile(placing: [Self.terminal])
+        let window = open(Self.terminal)
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+
+        makeActivator(assignments: assignments).activate(profile)
+
+        let remembered = try XCTUnwrap(assignments.assignment(for: window))
+        XCTAssertEqual(remembered.layoutID, layout.id)
+        XCTAssertEqual(remembered.zoneIndices, profile.placements[0].zoneIndices)
+    }
+
+    // MARK: - Workspaces tab
+
+    func testTheTabShowsARowPerWorkspace() {
+        let coding = makeProfile(placing: [Self.terminal], shortcut: Self.commandOptionW)
+        store.save(coding)
+        store.save(makeProfile(placing: [Self.notes]))
+
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+
+        XCTAssertEqual(pane.rows.count, 2)
+        XCTAssertEqual(pane.rows[coding.id]?.recorder.keyCombo, Self.commandOptionW)
+    }
+
+    func testRecordingAShortcutSavesItAndKeepsTheRow() throws {
+        let coding = makeProfile(placing: [Self.terminal])
+        store.save(coding)
+
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+        let recorder = try XCTUnwrap(pane.rows[coding.id]?.recorder)
+
+        recorder.startRecording()
+        recorder.handleKeyDown(try keyDown(Self.commandOptionW))
+
+        XCTAssertEqual(store.profile(id: coding.id)?.shortcut, Self.commandOptionW)
+        XCTAssertTrue(pane.rows[coding.id]?.recorder === recorder, "the row was rebuilt under the recorder")
+    }
+
+    func testTheOpenMissingAppsCheckboxSavesIt() throws {
+        let coding = makeProfile(placing: [Self.terminal])
+        store.save(coding)
+
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+        let checkbox = try XCTUnwrap(pane.rows[coding.id]?.launchCheckbox)
+        checkbox.state = .on
+        click(checkbox)
+
+        XCTAssertEqual(store.profile(id: coding.id)?.launchesMissingApps, true)
+    }
+
+    func testDeleteRemovesTheWorkspaceAndItsRow() throws {
+        let coding = makeProfile(placing: [Self.terminal])
+        store.save(coding)
+
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+        click(try XCTUnwrap(pane.rows[coding.id]?.deleteButton))
+
+        XCTAssertTrue(store.profiles.isEmpty)
+        XCTAssertTrue(pane.rows.isEmpty)
+    }
+
+    func testAWorkspaceSavedWhileTheTabIsOpenAppears() {
+        let pane = WorkspacesSettingsPane(store: store, confirmShadowedChord: { _, _ in false })
+        let coding = makeProfile(placing: [Self.terminal])
+
+        store.save(coding)
+
+        XCTAssertNotNil(pane.rows[coding.id])
+    }
+
+    // MARK: - Saving from the menu
+
+    func testCancellingTheNameSavesNothing() {
+        let controller = makeController()
+        controller.askForWorkspaceName = { _ in nil }
+
+        controller.saveCurrentWorkspace()
+
+        XCTAssertTrue(store.profiles.isEmpty)
+    }
+
+    func testABlankNameTakesTheSuggestedOne() {
+        let controller = makeController()
+        var suggested = ""
+        controller.askForWorkspaceName = { offered in
+            suggested = offered
+
+            return "   "
+        }
+
+        controller.saveCurrentWorkspace()
+
+        XCTAssertFalse(suggested.isEmpty)
+        XCTAssertEqual(store.profiles.map(\.name), [suggested])
+    }
+
+    // MARK: - Helpers
+
+    /// A profile placing one window of each app, in zones from the left.
+    ///
+    /// - Parameters:
+    ///   - apps: The apps' bundle identifiers.
+    ///   - shortcut: The profile's shortcut.
+    /// - Returns: The profile.
+    private func makeProfile(placing apps: [String], shortcut: KeyCombo = .empty) -> WorkspaceProfile {
+        WorkspaceProfile(
+            name: "Profile \(store.profiles.count)",
+            shortcut: shortcut,
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: apps.enumerated().map { index, app in
+                ProfilePlacement(matcher: AppMatcher(bundleIdentifier: app), display: Self.display.identity,
+                                 zoneIndices: [index])
+            }
+        )
+    }
+
+    /// Opens a window of an app.
+    ///
+    /// - Parameter app: The app's bundle identifier.
+    /// - Returns: The window.
+    @discardableResult
+    private func open(_ app: String) -> WindowInfo {
+        let window = WindowInfo(windowID: CGWindowID(windows.count + 1), ownerPID: 1, ownerName: app,
+                                windowTitle: nil, bounds: .zero, bundleIdentifier: app, layer: 0, isOnScreen: true)
+        windows.append(window)
+
+        return window
+    }
+
+    /// An activator over this test's stores, recording what it moves and opens.
+    ///
+    /// - Parameter assignments: Zone memory; a fresh file when not given.
+    /// - Returns: The activator.
+    private func makeActivator(assignments: ZoneAssignmentStore? = nil) -> WorkspaceActivator {
+        let activator = WorkspaceActivator(
+            layouts: layouts, settings: settings,
+            assignmentStore: assignments ?? ZoneAssignmentStore(fileURL: assignmentsURL),
+            windowProvider: FixedWindows(windows: windows),
+            launcher: ScriptedLauncher(installed: launchable) { [unowned self] in self.launched.append($0) }
+        )
+        activator.displaysProvider = { [Self.display] }
+        activator.snapWindow = { [unowned self] window, _ in
+            self.moved.append(window.bundleIdentifier ?? window.ownerName)
+
+            return true
+        }
+
+        return activator
+    }
+
+    /// A controller over this test's stores.
+    ///
+    /// - Returns: The controller.
+    private func makeController() -> ZonesController {
+        let center = NotificationCenter()
+
+        return ZonesController(
+            permission: AccessibilityPermission(notificationCenter: center, trustProvider: { true }),
+            settings: settings,
+            layouts: layouts,
+            displays: DisplayObserver(sourceCenter: center, notificationCenter: center),
+            workspaces: store,
+            workspaceActivator: makeActivator()
+        )
+    }
+
+    /// Sends a control's action to its target, as a click does.
+    ///
+    /// - Parameter control: The control.
+    private func click(_ control: NSControl) {
+        guard let action = control.action else {
+            return XCTFail("the control has no action")
+        }
+
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: control.target, from: control))
+    }
+
+    /// A key-down event for a chord.
+    ///
+    /// - Parameter combo: The chord.
+    /// - Returns: The event.
+    private func keyDown(_ combo: KeyCombo) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: combo.nsModifierFlags,
+                                       timestamp: 0, windowNumber: 0, context: nil, characters: "",
+                                       charactersIgnoringModifiers: "", isARepeat: false, keyCode: combo.keyCode))
+    }
+}
+
+/// A window list that never changes.
+private struct FixedWindows: WindowProvider {
+    let windows: [WindowInfo]
+
+    /// - Returns: The windows.
+    func listWindows() -> [WindowInfo] {
+        windows
+    }
+
+    /// - Parameter pid: Unused.
+    /// - Returns: nil.
+    func appIcon(for pid: pid_t) -> NSImage? {
+        nil
+    }
+}
+
+/// A launcher that opens only the apps it was told are installed.
+private struct ScriptedLauncher: AppLauncher {
+    let installed: Set<String>
+    let onLaunch: (String) -> Void
+
+    /// - Parameters:
+    ///   - bundleIdentifier: The app to open.
+    ///   - place: Not called: no window ever appears.
+    /// - Returns: Whether the app is installed.
+    func launch(bundleIdentifier: String, then place: @escaping (AXUIElement) -> Void) -> Bool {
+        guard installed.contains(bundleIdentifier) else {
+            return false
+        }
+
+        onLaunch(bundleIdentifier)
+
+        return true
+    }
+}

@@ -18,6 +18,8 @@ public final class ZonesController {
     private let hotKeyManager: HotKeyManager
     private let assignmentStore: ZoneAssignmentStore
     private let windowRestorer: WindowRestorer
+    private let workspaces: WorkspaceProfileStore
+    private let workspaceActivator: WorkspaceActivator
     private let licensing: ZonesLicensing
     public let updater: UpdaterService
     public let aboutWindowController: AboutWindowController
@@ -28,7 +30,7 @@ public final class ZonesController {
     private var editor: ZoneEditor?
 
     /// The Settings window, built the first time it is asked for.
-    private lazy var settingsWindowController = SettingsWindowController(settings: settings)
+    private lazy var settingsWindowController = SettingsWindowController(settings: settings, workspaces: workspaces)
 
     private lazy var statusItemController = StatusItemController(actions: makeStatusItemActions())
     private let dragSnapCoordinator: DragSnapCoordinator
@@ -63,6 +65,9 @@ public final class ZonesController {
     ///   - snapper: Moves a window into a zone.
     ///   - hotKeyManager: Handles the global shortcuts.
     ///   - assignmentStore: Remembers which zone a window is in.
+    ///   - workspaces: The saved workspace profiles.
+    ///   - workspaceActivator: Saves and restores workspaces; built from the
+    ///     stores above when nil.
     ///   - windowRestorer: Puts remembered windows back; made from the other parts when nil.
     ///   - licensing: The license store, the trial clock that says whether
     ///     snapping is allowed, and the trial reminder.
@@ -77,6 +82,8 @@ public final class ZonesController {
                 snapper: WindowSnapper = WindowSnapper(),
                 hotKeyManager: HotKeyManager = HotKeyManager(),
                 assignmentStore: ZoneAssignmentStore = .shared,
+                workspaces: WorkspaceProfileStore = .shared,
+                workspaceActivator: WorkspaceActivator? = nil,
                 windowRestorer: WindowRestorer? = nil,
                 licensing: ZonesLicensing = ZonesLicensing(),
                 updater: UpdaterService = .shared,
@@ -92,6 +99,15 @@ public final class ZonesController {
         self.licensing = licensing
         self.updater = updater
         self.aboutWindowController = aboutWindowController
+
+        self.workspaces = workspaces
+
+        self.workspaceActivator = workspaceActivator ?? WorkspaceActivator(
+            layouts: layouts,
+            settings: settings,
+            assignmentStore: assignmentStore,
+            snapper: snapper
+        )
 
         self.windowRestorer = windowRestorer ?? WindowRestorer(
             assignmentStore: assignmentStore,
@@ -116,6 +132,10 @@ public final class ZonesController {
         }
 
         readSettingsFromOneStore()
+
+        hotKeyManager.workspaceShortcutHandler = { [weak self] event in
+            self?.restoreWorkspace(forShortcut: event) ?? false
+        }
     }
 
     /// Points every part that reads the settings at this controller's store,
@@ -300,10 +320,92 @@ public final class ZonesController {
             openEditor: { [weak self] in self?.openEditor() },
             openCheckout: { [weak self] in self?.openCheckout() },
             openSettings: { [weak self] in self?.openSettings() },
+            workspaces: { [weak self] in self?.workspaces.profiles ?? [] },
+            restoreWorkspace: { [weak self] in self?.restoreWorkspace(id: $0) },
+            saveWorkspace: { [weak self] in self?.saveCurrentWorkspace() },
             checkForUpdates: { [weak self] in self?.checkForUpdates() },
             showAbout: { [weak self] in self?.showAbout() },
             editorShortcut: { [settings] in settings.current.shortcuts[.openEditor] }
         )
+    }
+
+    // MARK: - Workspaces
+
+    /// Asks what to call a new workspace. Replaced in tests, which cannot
+    /// answer an alert.
+    var askForWorkspaceName: (_ suggested: String) -> String? = ZonesController.promptForWorkspaceName(suggested:)
+
+    /// Saves the current workspace as a new profile, under a name the user
+    /// gives.
+    func saveCurrentWorkspace() {
+        let suggested = "Workspace \(workspaces.profiles.count + 1)"
+
+        guard let name = askForWorkspaceName(suggested) else {
+            return
+        }
+
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        workspaces.save(workspaceActivator.captureCurrentWorkspace(named: trimmed.isEmpty ? suggested : trimmed))
+    }
+
+    /// Restores a saved workspace and flashes the zones it put back, if the
+    /// user wants that.
+    ///
+    /// - Parameter id: The workspace's identity.
+    /// - Returns: What restoring did, or nil when no such workspace is saved.
+    @discardableResult
+    func restoreWorkspace(id: UUID) -> WorkspaceActivation? {
+        guard let profile = workspaces.profile(id: id) else {
+            return nil
+        }
+
+        let activation = workspaceActivator.activate(profile)
+        flashZonesIfEnabled()
+
+        return activation
+    }
+
+    /// Restores the workspace a key press is the shortcut of.
+    ///
+    /// - Parameter event: A key-down event.
+    /// - Returns: true when the press was a workspace's shortcut.
+    private func restoreWorkspace(forShortcut event: NSEvent) -> Bool {
+        guard let profile = workspaces.profile(forShortcut: event) else {
+            return false
+        }
+
+        restoreWorkspace(id: profile.id)
+
+        return true
+    }
+
+    /// Asks, in an alert, what to call a new workspace.
+    ///
+    /// - Parameter suggested: The name the field starts with.
+    /// - Returns: The name typed, or nil when the user cancelled.
+    private static func promptForWorkspaceName(suggested: String) -> String? {
+        let field = NSTextField(string: suggested)
+        field.frame = NSRect(origin: .zero, size: WorkspacePrompt.fieldSize)
+
+        let alert = NSAlert()
+        alert.messageText = "Save Current Workspace"
+        alert.informativeText = "Saves each display's layout and the windows in its zones, so you can put them back in one step."
+        alert.accessoryView = field
+        alert.addButton(withTitle: WorkspacePrompt.save)
+        alert.addButton(withTitle: WorkspacePrompt.cancel)
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+
+        return alert.runModal() == WorkspacePrompt.saveResponse ? field.stringValue : nil
+    }
+
+    /// The workspace name prompt's field and buttons. Save is first, so
+    /// Return saves.
+    private enum WorkspacePrompt {
+        static let fieldSize = NSSize(width: 260, height: 24)
+        static let save = "Save"
+        static let cancel = "Cancel"
+        static let saveResponse = NSApplication.ModalResponse.alertFirstButtonReturn
     }
 
     /// Opens the Settings window, showing the current values.

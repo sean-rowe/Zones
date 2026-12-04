@@ -17,6 +17,10 @@ public final class StatusItemController {
         public var openEditor: () -> Void
         public var openCheckout: () -> Void
         public var openSettings: () -> Void
+        /// The saved workspaces, in the order the submenu lists them.
+        public var workspaces: () -> [WorkspaceProfile]
+        public var restoreWorkspace: (UUID) -> Void
+        public var saveWorkspace: () -> Void
         public var checkForUpdates: () -> Void
         public var showAbout: () -> Void
 
@@ -29,6 +33,9 @@ public final class StatusItemController {
         ///   - openEditor: Opens the zone editor.
         ///   - openCheckout: Opens the page where Zones is bought.
         ///   - openSettings: Opens the Settings window.
+        ///   - workspaces: Gives the saved workspaces.
+        ///   - restoreWorkspace: Restores the workspace with an identity.
+        ///   - saveWorkspace: Saves the current workspace as a new profile.
         ///   - checkForUpdates: Asks the updater to look for a new version.
         ///   - showAbout: Shows the About window.
         ///   - editorShortcut: Gives the editor's current shortcut; the
@@ -38,6 +45,9 @@ public final class StatusItemController {
                     openEditor: @escaping () -> Void,
                     openCheckout: @escaping () -> Void,
                     openSettings: @escaping () -> Void,
+                    workspaces: @escaping () -> [WorkspaceProfile],
+                    restoreWorkspace: @escaping (UUID) -> Void,
+                    saveWorkspace: @escaping () -> Void,
                     checkForUpdates: @escaping () -> Void,
                     showAbout: @escaping () -> Void,
                     editorShortcut: @escaping () -> KeyCombo = { ZoneShortcuts.defaults[.openEditor] }) {
@@ -46,6 +56,9 @@ public final class StatusItemController {
             self.openEditor = openEditor
             self.openCheckout = openCheckout
             self.openSettings = openSettings
+            self.workspaces = workspaces
+            self.restoreWorkspace = restoreWorkspace
+            self.saveWorkspace = saveWorkspace
             self.checkForUpdates = checkForUpdates
             self.showAbout = showAbout
             self.editorShortcut = editorShortcut
@@ -62,6 +75,11 @@ public final class StatusItemController {
 
     private static let settingsKeyEquivalent = ","
     private static let quitKeyEquivalent = "q"
+
+    /// The Workspaces submenu's own items.
+    static let workspacesTitle = "Workspaces"
+    static let saveWorkspaceTitle = "Save Current Workspace as Profile…"
+    static let noWorkspacesTitle = "No Saved Workspaces"
 
     /// How long after installing the icon its position is logged, in seconds.
     /// The menu bar has not finished laying itself out before then.
@@ -219,6 +237,7 @@ public final class StatusItemController {
         items += [
             .separator(),
             edit,
+            workspacesItem(),
             actionItem("Settings…", #selector(openSettings), key: Self.settingsKeyEquivalent),
             .separator(),
             actionItem("Check for Updates…", #selector(checkForUpdates)),
@@ -228,6 +247,35 @@ public final class StatusItemController {
         ]
 
         return items
+    }
+
+    /// The Workspaces item and its submenu: each saved workspace, then the
+    /// item that saves a new one.
+    ///
+    /// - Returns: The item, with its submenu attached.
+    private func workspacesItem() -> NSMenuItem {
+        let submenu = NSMenu(title: Self.workspacesTitle)
+        let workspaces = actions.workspaces()
+
+        for workspace in workspaces {
+            let item = actionItem(workspace.name, #selector(restoreWorkspace(_:)))
+            item.representedObject = workspace.id
+            submenu.addItem(item)
+        }
+
+        if workspaces.isEmpty {
+            let none = NSMenuItem(title: Self.noWorkspacesTitle, action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            submenu.addItem(none)
+        }
+
+        submenu.addItem(.separator())
+        submenu.addItem(actionItem(Self.saveWorkspaceTitle, #selector(saveWorkspace)))
+
+        let item = NSMenuItem(title: Self.workspacesTitle, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+
+        return item
     }
 
     /// A menu item that calls back into this controller.
@@ -244,6 +292,20 @@ public final class StatusItemController {
         item.target = self
 
         return item
+    }
+
+    /// Menu action: restores the workspace the chosen item names.
+    ///
+    /// - Parameter sender: The chosen item, carrying the workspace's identity.
+    @objc private func restoreWorkspace(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID {
+            actions.restoreWorkspace(id)
+        }
+    }
+
+    /// Menu action: saves the current workspace as a new profile.
+    @objc private func saveWorkspace() {
+        actions.saveWorkspace()
     }
 
     /// Menu action: opens the zone editor.

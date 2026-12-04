@@ -46,13 +46,16 @@ final class SettingsWindowController: NSWindowController {
         window.contentView = tabView
     }
 
-    /// The standard set of panes, all editing one settings store.
+    /// The standard set of panes.
     ///
-    /// - Parameter settings: The settings every pane reads and writes.
-    convenience init(settings: Settings) {
+    /// - Parameters:
+    ///   - settings: The settings the panes read and write.
+    ///   - workspaces: The saved workspaces the Workspaces tab manages.
+    convenience init(settings: Settings, workspaces: WorkspaceProfileStore) {
         self.init(panes: [
             GeneralSettingsPane(settings: settings),
             ShortcutsSettingsPane(settings: settings),
+            WorkspacesSettingsPane(store: workspaces),
             ExcludedAppsSettingsPane(settings: settings),
         ])
     }

@@ -80,6 +80,11 @@ public final class HotKeyManager {
     public var isFullScreenProvider: (AXUIElement) -> Bool = { AccessibilityElement($0).isFullScreen }
     public var layoutProvider: ((DisplayIdentity) -> ZoneLayout?)?
 
+    /// Restores the workspace a key press is the shortcut of, returning
+    /// whether there was one. Asked after the action shortcuts and before
+    /// the zone number keys.
+    public var workspaceShortcutHandler: ((NSEvent) -> Bool)?
+
     /// Seam: the user's shortcuts, read on every key press so a change in
     /// Settings takes effect at once.
     public var shortcutsProvider: () -> ZoneShortcuts = { Settings.shared.current.shortcuts }
@@ -179,6 +184,10 @@ public final class HotKeyManager {
         // number key should do what they recorded.
         if let action = shortcutsProvider().action(for: event) {
             return perform(action)
+        }
+
+        if let restoreWorkspace = workspaceShortcutHandler, restoreWorkspace(event) {
+            return true
         }
 
         let modifiers = event.modifierFlags.intersection(Self.comparedModifiers)

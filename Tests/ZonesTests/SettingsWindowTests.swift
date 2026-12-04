@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Carbon.HIToolbox
 @testable import ZonesCore
 
 /// ZONES-286: the Settings window's panes read and write the settings.
@@ -216,15 +217,15 @@ final class SettingsWindowTests: XCTestCase {
 
     // MARK: - The window (AC1, AC5)
 
-    func testTheWindowHasGeneralShortcutsAndExcludedAppsTabs() {
-        let controller = SettingsWindowController(settings: settings)
+    func testTheWindowHasATabForEachPane() {
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
 
-        XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Excluded Apps"])
+        XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Workspaces", "Excluded Apps"])
         XCTAssertEqual(controller.window?.title, "Zones Settings")
     }
 
     func testPresentingShowsValuesChangedWhileTheWindowWasClosed() throws {
-        let controller = SettingsWindowController(settings: settings)
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
         let general = try XCTUnwrap(controller.panes.first as? GeneralSettingsPane)
 
         settings.update { $0.activationModifier = .command }
@@ -248,6 +249,8 @@ final class SettingsWindowTests: XCTestCase {
         let controller = SettingsWindowController(panes: [
             GeneralSettingsPane(settings: settings),
             ShortcutsSettingsPane(settings: settings, confirmShadowedChord: { _, _ in false }),
+            WorkspacesSettingsPane(store: makeWorkspaceStore(holding: [Self.coding, Self.writing]),
+                                   confirmShadowedChord: { _, _ in false }),
             makeExcludedAppsPane(),
         ])
         let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
@@ -288,6 +291,26 @@ final class SettingsWindowTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Two saved workspaces for the snapshot to show.
+    private static let coding = WorkspaceProfile(
+        name: "Coding",
+        shortcut: KeyCombo(keyCode: UInt16(kVK_ANSI_C), modifierFlags: ZoneShortcuts.defaultModifiers),
+        displayLayouts: [], placements: []
+    )
+    private static let writing = WorkspaceProfile(name: "Writing", launchesMissingApps: true,
+                                                  displayLayouts: [], placements: [])
+
+    /// A workspace store kept in memory.
+    ///
+    /// - Parameter profiles: The workspaces it starts with.
+    /// - Returns: The store.
+    private func makeWorkspaceStore(holding profiles: [WorkspaceProfile] = []) -> WorkspaceProfileStore {
+        let store = WorkspaceProfileStore(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter())
+        profiles.forEach(store.save)
+
+        return store
+    }
 
     /// An Excluded Apps pane offering the given running apps.
     ///
