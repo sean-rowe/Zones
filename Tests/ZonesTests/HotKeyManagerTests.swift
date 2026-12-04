@@ -12,6 +12,7 @@ final class HotKeyManagerTests: XCTestCase {
     override func setUp() {
         super.setUp()
         manager = HotKeyManager()
+        manager.shortcutsProvider = { .defaults }
         snappedFrames = []
         manager.snapper.onSnapFrame = { [weak self] frame in
             self?.snappedFrames.append(frame)

@@ -52,6 +52,7 @@ final class SettingsWindowController: NSWindowController {
     convenience init(settings: Settings) {
         self.init(panes: [
             GeneralSettingsPane(settings: settings),
+            ShortcutsSettingsPane(settings: settings),
             ExcludedAppsSettingsPane(settings: settings),
         ])
     }

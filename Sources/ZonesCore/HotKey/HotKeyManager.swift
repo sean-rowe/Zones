@@ -30,35 +30,23 @@ private func hotKeyTapCallback(proxy: CGEventTapProxy,
 }
 
 /// Manages global keyboard shortcuts for snapping the focused window:
-/// - Move focused window to zone N (⌃⌥⌘1–9)
-/// - Cycle to next / previous zone (⌃⌥⌘→ / ⌃⌥⌘←)
-/// - Move to matching zone on next display (⌃⌥⌘↑ / ⌃⌥⌘↓)
-/// - Open the zone editor (⌃⌥⌘`)
+/// - Move focused window to zone N (⌃⌥⌘1–9, fixed)
+/// - Cycle to next / previous zone (⌃⌥⌘→ / ⌃⌥⌘← by default)
+/// - Move to matching zone on next display (⌃⌥⌘↑ / ⌃⌥⌘↓ by default)
+/// - Open the zone editor (⌃⌥⌘` by default)
+///
+/// All but the zone numbers are the user's to change, in Settings, and are
+/// read from `shortcutsProvider` on every key press.
 ///
 /// A class because the event tap holds it through `Unmanaged` and `deinit`
 /// has to tear the tap down.
 public final class HotKeyManager {
-    /// Virtual key codes of the keys Zones listens for.
-    private enum KeyCode {
-        /// kVK_LeftArrow.
-        static let leftArrow: UInt16 = 123
-        /// kVK_RightArrow.
-        static let rightArrow: UInt16 = 124
-        /// kVK_DownArrow.
-        static let downArrow: UInt16 = 125
-        /// kVK_UpArrow.
-        static let upArrow: UInt16 = 126
-    }
-
     /// The window a shortcut acts on, with the display and layout it sits in.
     private struct SnapTarget {
         let window: AXUIElement
         let screen: NSScreen
         let layout: ZoneLayout
     }
-
-    /// kVK_ANSI_Grave.
-    static let graveKeyCode: UInt16 = 50
 
     /// The zone each number key selects, by virtual key code. The codes are
     /// not in numeric order: 18–21 are 1–4, 23 is 5, 22 is 6, 26 is 7, 28 is 8
@@ -67,7 +55,7 @@ public final class HotKeyManager {
         18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8
     ]
 
-    /// The modifiers every Zones shortcut carries.
+    /// The modifiers the zone number shortcuts carry.
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
 
     /// The modifiers compared against `shortcutModifiers`. Shift is included
@@ -90,6 +78,10 @@ public final class HotKeyManager {
     public var windowFrameProvider: (AXUIElement) -> CGRect? = { AccessibilityElement($0).frame }
     public var isFullScreenProvider: (AXUIElement) -> Bool = { AccessibilityElement($0).isFullScreen }
     public var layoutProvider: ((DisplayIdentity) -> ZoneLayout?)?
+
+    /// Seam: the user's shortcuts, read on every key press so a change in
+    /// Settings takes effect at once.
+    public var shortcutsProvider: () -> ZoneShortcuts = { Settings.shared.current.shortcuts }
 
     /// Seam: the padding and gap zones are resolved with. Injected so the
     /// snapping arithmetic does not reach for the settings store itself.
@@ -182,32 +174,42 @@ public final class HotKeyManager {
     ///   the frontmost app.
     @discardableResult
     public func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(Self.comparedModifiers)
-
-        guard modifiers == Self.shortcutModifiers else { return false }
-
-        if let zoneIndex = Self.zoneIndexByNumberKeyCode[event.keyCode] {
-            return snapFocusedWindow(toZoneIndex: zoneIndex)
+        // The user's own shortcuts first: one they recorded over a zone
+        // number key should do what they recorded.
+        if let action = shortcutsProvider().action(for: event) {
+            return perform(action)
         }
 
-        switch event.keyCode {
-        case Self.graveKeyCode:
+        let modifiers = event.modifierFlags.intersection(Self.comparedModifiers)
+
+        guard modifiers == Self.shortcutModifiers,
+              let zoneIndex = Self.zoneIndexByNumberKeyCode[event.keyCode] else {
+            return false
+        }
+
+        return snapFocusedWindow(toZoneIndex: zoneIndex)
+    }
+
+    /// Does what a changeable shortcut stands for.
+    ///
+    /// - Parameter action: The action whose shortcut was pressed.
+    /// - Returns: true when something was done, so the key is swallowed.
+    private func perform(_ action: ZoneShortcutAction) -> Bool {
+        switch action {
+        case .openEditor:
             return openEditor()
 
-        case KeyCode.leftArrow:
-            return cycleFocusedWindow(direction: Self.backward)
-
-        case KeyCode.rightArrow:
+        case .nextZone:
             return cycleFocusedWindow(direction: Self.forward)
 
-        case KeyCode.upArrow:
+        case .previousZone:
+            return cycleFocusedWindow(direction: Self.backward)
+
+        case .nextDisplay:
             return moveFocusedWindowToDisplay(direction: Self.forward)
 
-        case KeyCode.downArrow:
+        case .previousDisplay:
             return moveFocusedWindowToDisplay(direction: Self.backward)
-
-        default:
-            return false
         }
     }
 

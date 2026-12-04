@@ -216,10 +216,10 @@ final class SettingsWindowTests: XCTestCase {
 
     // MARK: - The window (AC1, AC5)
 
-    func testTheWindowHasAGeneralAndAnExcludedAppsTab() {
+    func testTheWindowHasGeneralShortcutsAndExcludedAppsTabs() {
         let controller = SettingsWindowController(settings: settings)
 
-        XCTAssertEqual(controller.panes.map(\.title), ["General", "Excluded Apps"])
+        XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Excluded Apps"])
         XCTAssertEqual(controller.window?.title, "Zones Settings")
     }
 
@@ -247,6 +247,7 @@ final class SettingsWindowTests: XCTestCase {
 
         let controller = SettingsWindowController(panes: [
             GeneralSettingsPane(settings: settings),
+            ShortcutsSettingsPane(settings: settings, confirmShadowedChord: { _, _ in false }),
             makeExcludedAppsPane(),
         ])
         let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)

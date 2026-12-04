@@ -352,6 +352,10 @@ public final class ZonesController {
             self?.openEditor()
         }
 
+        hotKeyManager.shortcutsProvider = { [weak self] in
+            self?.settings.current.shortcuts ?? .defaults
+        }
+
         hotKeyManager.start()
     }
 
