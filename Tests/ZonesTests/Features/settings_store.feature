@@ -39,3 +39,9 @@ Feature: Settings store
     When I set the overlay padding to -1
     And I set the overlay padding to -2
     Then exactly 1 settingsDidChange notification was posted
+
+  Scenario: A stored value of the wrong type falls back to its default alone
+    Given a settings store whose stored JSON has a wrongly typed overlay opacity
+    Then the zone gap is 21
+    And the other settings equal the defaults
+    And the store did not crash

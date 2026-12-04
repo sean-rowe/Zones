@@ -12,6 +12,7 @@ public final class UpdaterService {
     /// path all speak to the same Sparkle instance.
     public static let shared = UpdaterService()
 
+    /// The live Sparkle controller; nil until `start()`.
     private var controller: SPUStandardUpdaterController?
 
     /// Seam for the real Sparkle controller. A test that must walk the full
@@ -23,10 +24,13 @@ public final class UpdaterService {
                                      userDriverDelegate: nil)
     }
 
+    /// An inert service: nothing touches Sparkle until `start()`.
     public init() {}
 
     /// Whether `start()` has run — the updater exists and may schedule checks.
-    public var isStarted: Bool { controller != nil }
+    public var isStarted: Bool {
+        controller != nil
+    }
 
     /// Put the one-per-process updater back to inert. Tests only: whether this
     /// has started is shared state, so a test asserting about it has to be able
@@ -38,7 +42,10 @@ public final class UpdaterService {
     /// Begin updating for real: schedules automatic checks per the user's
     /// stored preference and Info.plist defaults.
     public func start() {
-        guard controller == nil else { return }
+        guard controller == nil else {
+            return
+        }
+
         controller = makeController()
     }
 
@@ -52,7 +59,10 @@ public final class UpdaterService {
     /// The Settings toggle. Sparkle persists this in the app's defaults, so
     /// the choice survives relaunches without any code here.
     public var automaticallyChecksForUpdates: Bool {
-        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        get {
+            controller?.updater.automaticallyChecksForUpdates ?? false
+        }
+
         set {
             start()
             controller?.updater.automaticallyChecksForUpdates = newValue

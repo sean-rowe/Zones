@@ -8,6 +8,7 @@ public enum SnapVerdict: Equatable, Sendable {
     /// The window refused one or both axes beyond quantisation slack (e.g. minimum size constraints).
     case axisRefused(widthRefused: Bool, heightRefused: Bool, actual: CGRect, target: CGRect)
 
+    /// True when the window ended up where it was asked to go.
     public var isAccepted: Bool {
         self == .accepted
     }
@@ -23,25 +24,27 @@ public enum SnapReconciler {
     public static let quantisationSlack: CGFloat = 16.0
 
     /// Compares actual frame against target frame using slack tolerance on all edges.
+    ///
+    /// - Parameters:
+    ///   - actual: the frame the window reports after the snap.
+    ///   - target: the frame it was asked to take.
+    ///   - slack: the largest difference, in points, that still counts as a match.
+    /// - Returns: `.accepted`, or `.axisRefused` saying which size axis was
+    ///   refused. A window that took the size but sits in the wrong place is
+    ///   refused with both flags false.
     public static func reconcile(actual: CGRect, target: CGRect, slack: CGFloat = quantisationSlack) -> SnapVerdict {
-        let widthDiff = abs(actual.width - target.width)
-        let heightDiff = abs(actual.height - target.height)
-        let xDiff = abs(actual.origin.x - target.origin.x)
-        let yDiff = abs(actual.origin.y - target.origin.y)
+        let isWidthRefused = abs(actual.width - target.width) > slack
+        let isHeightRefused = abs(actual.height - target.height) > slack
+        let isPositionRefused = abs(actual.origin.x - target.origin.x) > slack
+            || abs(actual.origin.y - target.origin.y) > slack
 
-        let widthRefused = widthDiff > slack
-        let heightRefused = heightDiff > slack
-        let posRefused = xDiff > slack || yDiff > slack
+        guard isWidthRefused || isHeightRefused || isPositionRefused else { return .accepted }
 
-        if !widthRefused && !heightRefused && !posRefused {
-            return .accepted
-        } else {
-            return .axisRefused(
-                widthRefused: widthRefused,
-                heightRefused: heightRefused,
-                actual: actual,
-                target: target
-            )
-        }
+        return .axisRefused(
+            widthRefused: isWidthRefused,
+            heightRefused: isHeightRefused,
+            actual: actual,
+            target: target
+        )
     }
 }

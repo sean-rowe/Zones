@@ -94,7 +94,7 @@ final class LicensingTrialSteps {
             self.activationSaved = nil
             self.licenseStore.readActivation = { self.activationSaved }
             self.licenseStore.writeActivation = { self.activationSaved = $0 }
-            self.licenseKeyToActivate = "ZONE-BADK-EY99-0000"
+            self.licenseKeyToActivate = "ZONE-BADK-EY99-2222"
 
             self.licenseStore.transport = { _, completion in
                 let response = [
@@ -124,7 +124,7 @@ final class LicensingTrialSteps {
         }
 
         registry.then("its licence API host is the final agreed hostname") { _ in
-            XCTAssertEqual(ZonesStoreConfig.apiBase.host, "zones.pinyridgelabs.com")
+            XCTAssertEqual(ZonesStoreConfig.apiBase?.host, "zones.pinyridgelabs.com")
         }
 
         registry.then("its appcast URL is the final agreed hostname") { _ in
@@ -132,8 +132,8 @@ final class LicensingTrialSteps {
         }
 
         registry.then("neither is a placeholder") { _ in
-            XCTAssertFalse(ZonesStoreConfig.apiBase.absoluteString.contains("localhost"))
-            XCTAssertFalse(ZonesStoreConfig.apiBase.absoluteString.contains("example.com"))
+            XCTAssertEqual(ZonesStoreConfig.apiBase?.absoluteString.contains("localhost"), false)
+            XCTAssertEqual(ZonesStoreConfig.apiBase?.absoluteString.contains("example.com"), false)
             XCTAssertFalse(ZonesStoreConfig.appcastURL?.absoluteString.contains("localhost") ?? true)
             XCTAssertFalse(ZonesStoreConfig.appcastURL?.absoluteString.contains("example.com") ?? true)
         }

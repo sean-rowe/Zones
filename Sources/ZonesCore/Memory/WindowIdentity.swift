@@ -17,12 +17,24 @@ public struct WindowIdentity: Hashable, Codable, Sendable {
     public let windowTitle: String?
     public let axIndex: Int
 
+    /// Names a window by its parts.
+    ///
+    /// - Parameters:
+    ///   - bundleIdentifier: the owning app's bundle identifier, or its
+    ///     process name when it has none.
+    ///   - windowTitle: the window's title, if it has one.
+    ///   - axIndex: the window's place in the app's Accessibility window list.
     public init(bundleIdentifier: String, windowTitle: String? = nil, axIndex: Int = 0) {
         self.bundleIdentifier = bundleIdentifier
         self.windowTitle = windowTitle
         self.axIndex = axIndex
     }
 
+    /// Names a window the window server listed.
+    ///
+    /// - Parameters:
+    ///   - window: the window as listed.
+    ///   - axIndex: the window's place in the app's Accessibility window list.
     public init(window: WindowInfo, axIndex: Int = 0) {
         self.init(
             bundleIdentifier: window.bundleIdentifier ?? window.ownerName,

@@ -44,6 +44,9 @@ public enum TackTabStrip {
     /// - Parameters:
     ///   - window: the window's bounds, in CG coordinates.
     ///   - strips: bounds of windows owned by Tack, in CG coordinates.
+    ///   - tolerance: how far, in points, a strip may be from the window's
+    ///     top edge, left edge and width and still count.
+    /// - Returns: the height of the best-fitting strip, or nil when none fits.
     public static func stripHeight(above window: CGRect,
                                    among strips: [CGRect],
                                    tolerance: CGFloat = alignmentTolerance) -> CGFloat? {
@@ -53,17 +56,23 @@ public enum TackTabStrip {
                 && abs(strip.minX - window.minX) <= tolerance
                 && abs(strip.width - window.width) <= tolerance
         }
+
         // The closest fit wins if two groups' strips are stacked near each other.
-        return matches.min {
-            abs($0.maxY - window.minY) + abs($0.minX - window.minX)
-                < abs($1.maxY - window.minY) + abs($1.minX - window.minX)
-        }?.height
+        let closest = matches.min { misalignment(of: $0, from: window) < misalignment(of: $1, from: window) }
+
+        return closest?.height
     }
 
     /// The zone with the strip's band taken off its top.
+    ///
+    /// - Parameters:
+    ///   - target: the whole zone, in CG coordinates.
+    ///   - stripHeight: the height of the strip to leave room for.
+    /// - Returns: the frame for the window, or the whole zone when the strip
+    ///   would leave the window too short.
     public static func frame(_ target: CGRect, leavingRoomFor stripHeight: CGFloat) -> CGRect {
-        guard stripHeight > 0,
-              target.height - stripHeight >= minimumRemainingHeight else { return target }
+        guard stripHeight > 0, target.height - stripHeight >= minimumRemainingHeight else { return target }
+
         return CGRect(x: target.minX,
                       y: target.minY + stripHeight,
                       width: target.width,
@@ -71,53 +80,85 @@ public enum TackTabStrip {
     }
 
     /// Whether a window-list entry belongs to Tack.
+    ///
+    /// - Parameters:
+    ///   - ownerPID: the process that owns the window.
+    ///   - ownerName: the owner's name as the window server reports it.
+    /// - Returns: true for Tack's process name or its bundle identifier.
     static func isTack(ownerPID: pid_t, ownerName: String?) -> Bool {
-        if ownerName == processName { return true }
+        if ownerName == processName {
+            return true
+        }
+
         return NSRunningApplication(processIdentifier: ownerPID)?.bundleIdentifier == bundleIdentifier
+    }
+
+    /// How far a strip sits from the top-left corner of a window.
+    ///
+    /// - Parameters:
+    ///   - strip: the strip's bounds.
+    ///   - window: the window's bounds.
+    /// - Returns: the vertical and horizontal offsets added together, in points.
+    private static func misalignment(of strip: CGRect, from window: CGRect) -> CGFloat {
+        abs(strip.maxY - window.minY) + abs(strip.minX - window.minX)
     }
 }
 
 /// Reads the window server to find a Tack strip on top of a given window.
+///
+/// A class because the snapper keeps hold of it in a closure and tests swap
+/// its seams after it has been created.
 public final class TackTabStripDetector {
     /// Seam: the current bounds of a window, in CG coordinates.
-    public var windowBounds: (CGWindowID) -> CGRect?
-    /// Seam: bounds of every on-screen window owned by Tack, in CG coordinates.
-    public var tackWindowBounds: () -> [CGRect]
+    public var windowBounds: (CGWindowID) -> CGRect? = TackTabStripDetector.windowServerBounds
 
-    public init() {
-        windowBounds = { id in
-            guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
-                  let dict = list.first else { return nil }
-            return TackTabStripDetector.bounds(of: dict)
-        }
-        tackWindowBounds = {
-            guard let list = CGWindowListCopyWindowInfo(
-                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
-            ) as? [[String: Any]] else { return [] }
-            return list.compactMap { dict in
-                guard (dict[kCGWindowLayer as String] as? Int) == 0,
-                      let pid = dict[kCGWindowOwnerPID as String] as? pid_t,
-                      TackTabStrip.isTack(ownerPID: pid,
-                                          ownerName: dict[kCGWindowOwnerName as String] as? String)
-                else { return nil }
-                return TackTabStripDetector.bounds(of: dict)
-            }
-        }
-    }
+    /// Seam: bounds of every on-screen window owned by Tack, in CG coordinates.
+    public var tackWindowBounds: () -> [CGRect] = TackTabStripDetector.onScreenTackWindowBounds
+
+    /// Creates a detector that reads the real window server.
+    public init() {}
 
     /// The height of the Tack strip on top of this window, or nil when the
     /// window is not the active tab of a Tack group.
+    ///
+    /// - Parameter id: the window's window-server ID.
+    /// - Returns: the strip's height in points, or nil when there is none.
     public func stripHeight(forWindowID id: CGWindowID) -> CGFloat? {
         let strips = tackWindowBounds()
+
         guard !strips.isEmpty, let window = windowBounds(id) else { return nil }
+
         return TackTabStrip.stripHeight(above: window, among: strips)
     }
 
-    private static func bounds(of dict: [String: Any]) -> CGRect? {
-        guard let b = dict[kCGWindowBounds as String] as? [String: Any] else { return nil }
-        return CGRect(x: (b["X"] as? CGFloat) ?? 0,
-                      y: (b["Y"] as? CGFloat) ?? 0,
-                      width: (b["Width"] as? CGFloat) ?? 0,
-                      height: (b["Height"] as? CGFloat) ?? 0)
+    /// Asks the window server where a window is.
+    ///
+    /// - Parameter id: the window's window-server ID.
+    /// - Returns: its bounds in CG coordinates, or nil when it is gone.
+    private static func windowServerBounds(of id: CGWindowID) -> CGRect? {
+        guard let entry = WindowServerList.entry(forWindowID: id) else { return nil }
+
+        return WindowServerList.bounds(of: entry)
+    }
+
+    /// Asks the window server for every normal-layer window Tack owns.
+    ///
+    /// - Returns: their bounds in CG coordinates; empty when Tack is not
+    ///   running or the window server gave no list.
+    private static func onScreenTackWindowBounds() -> [CGRect] {
+        guard let entries = WindowServerList.onScreenEntries() else { return [] }
+
+        return entries.filter(isTackWindow).compactMap(WindowServerList.bounds(of:))
+    }
+
+    /// Whether a window-server entry is a normal-layer window owned by Tack.
+    ///
+    /// - Parameter entry: one window's dictionary.
+    /// - Returns: true when Tack owns it and it is on the normal layer.
+    private static func isTackWindow(_ entry: [String: Any]) -> Bool {
+        guard (entry[kCGWindowLayer as String] as? Int) == WindowServerList.normalLayer,
+              let ownerPID = entry[kCGWindowOwnerPID as String] as? pid_t else { return false }
+
+        return TackTabStrip.isTack(ownerPID: ownerPID, ownerName: entry[kCGWindowOwnerName as String] as? String)
     }
 }
