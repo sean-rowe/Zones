@@ -53,6 +53,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         /// A gap or padding below this would overlap zones or push them
         /// off the display.
         static let minimumSpacing: Double = 0
+        /// A gap or padding above this leaves little or nothing of a zone:
+        /// the spacing is taken out of the display, so a value larger than
+        /// a display collapses every zone to no area. Nothing in the app
+        /// offers more than the editor's "64", so this ceiling only ever
+        /// catches a hand-edited defaults entry.
+        static let maximumSpacing: Double = 200
         /// Fully transparent.
         static let minimumOpacity: Double = 0
         /// Fully opaque.
@@ -91,14 +97,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Bring every bounded value into range.
     ///
     /// Run on every decode and every assignment, so neither a hand-edited
-    /// defaults entry nor a caller can put a negative gap or an opacity
-    /// outside "0"..."1" in front of the geometry and drawing code.
+    /// defaults entry nor a caller can put a negative gap, a gap wider than
+    /// a display or an opacity outside "0"..."1" in front of the geometry
+    /// and drawing code.
     ///
     /// - Returns: A copy with each bounded value clamped to its range.
     public func normalized() -> AppSettings {
         var copy = self
-        copy.zoneGap = max(Limits.minimumSpacing, zoneGap)
-        copy.outerPadding = max(Limits.minimumSpacing, outerPadding)
+        copy.zoneGap = min(Limits.maximumSpacing, max(Limits.minimumSpacing, zoneGap))
+        copy.outerPadding = min(Limits.maximumSpacing, max(Limits.minimumSpacing, outerPadding))
         copy.overlayOpacity = min(Limits.maximumOpacity, max(Limits.minimumOpacity, overlayOpacity))
 
         return copy

@@ -92,7 +92,8 @@ public final class ZonesController {
             assignmentStore: assignmentStore,
             settings: settings,
             layouts: layouts,
-            snapper: snapper
+            snapper: snapper,
+            notificationCenter: displays.notificationCenter
         )
 
         let dragParts = DragSnapCoordinator.Dependencies(
