@@ -14,6 +14,7 @@ final class StatusItemControllerTests: XCTestCase {
             trialLine: { [unowned self] in self.trialLine },
             openEditor: { [unowned self] in self.opened.append("editor") },
             openCheckout: { [unowned self] in self.opened.append("checkout") },
+            openSettings: { [unowned self] in self.opened.append("settings") },
             checkForUpdates: { [unowned self] in self.opened.append("updates") },
             showAbout: { [unowned self] in self.opened.append("about") }
         )
@@ -77,10 +78,37 @@ final class StatusItemControllerTests: XCTestCase {
 
         try choose("Trial expired", in: controller)
         try choose("Edit Layout", in: controller)
+        try choose("Settings", in: controller)
         try choose("Check for Updates", in: controller)
         try choose("About Zones", in: controller)
 
-        XCTAssertEqual(opened, ["checkout", "editor", "updates", "about"])
+        XCTAssertEqual(opened, ["checkout", "editor", "settings", "updates", "about"])
+    }
+
+    func testEveryActionableMenuItemIsEnabledAndTargeted() {
+        trialLine = "Trial expired — Buy Zones…"
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let actionable = controller.menu.items.filter {
+            !$0.isSeparatorItem && $0.tag != StatusItemController.statusMenuItemTag
+        }
+
+        for item in actionable {
+            guard let action = item.action else {
+                XCTFail("\(item.title) does nothing")
+                continue
+            }
+
+            XCTAssertTrue(item.isEnabled, "\(item.title) is disabled")
+
+            // A nil target goes up the responder chain, as Quit's does.
+            XCTAssertNotNil(NSApplication.shared.target(forAction: action, to: item.target, from: item),
+                            "nothing handles \(item.title)")
+        }
+
+        let settings = controller.menu.items.first { $0.title.hasPrefix("Settings") }
+        XCTAssertEqual(settings?.keyEquivalent, ",")
     }
 
     func testAPlainClickOpensTheEditorAndASecondaryClickTheMenu() {

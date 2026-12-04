@@ -27,6 +27,9 @@ public final class ZonesController {
     private var onboarding: OnboardingWindowController?
     private var editor: ZoneEditor?
 
+    /// The Settings window, built the first time it is asked for.
+    private lazy var settingsWindowController = SettingsWindowController(settings: settings)
+
     private lazy var statusItemController = StatusItemController(actions: makeStatusItemActions())
     private let dragSnapCoordinator: DragSnapCoordinator
 
@@ -271,9 +274,15 @@ public final class ZonesController {
             trialLine: { [weak self] in self?.licensing.trialManager.menuLine },
             openEditor: { [weak self] in self?.openEditor() },
             openCheckout: { [weak self] in self?.openCheckout() },
+            openSettings: { [weak self] in self?.openSettings() },
             checkForUpdates: { [weak self] in self?.checkForUpdates() },
             showAbout: { [weak self] in self?.showAbout() }
         )
+    }
+
+    /// Opens the Settings window, showing the current values.
+    private func openSettings() {
+        settingsWindowController.present()
     }
 
     /// Opens the page where Zones is bought.

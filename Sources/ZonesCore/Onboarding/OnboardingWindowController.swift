@@ -70,7 +70,7 @@ public final class OnboardingWindowController: NSWindowController, NSWindowDeleg
         }
 
         onFinish = finish
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }

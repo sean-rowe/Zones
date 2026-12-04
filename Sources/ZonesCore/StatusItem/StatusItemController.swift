@@ -16,6 +16,7 @@ public final class StatusItemController {
         public var trialLine: () -> String?
         public var openEditor: () -> Void
         public var openCheckout: () -> Void
+        public var openSettings: () -> Void
         public var checkForUpdates: () -> Void
         public var showAbout: () -> Void
 
@@ -24,18 +25,21 @@ public final class StatusItemController {
         ///   - trialLine: Gives the trial line, or nil to leave it out.
         ///   - openEditor: Opens the zone editor.
         ///   - openCheckout: Opens the page where Zones is bought.
+        ///   - openSettings: Opens the Settings window.
         ///   - checkForUpdates: Asks the updater to look for a new version.
         ///   - showAbout: Shows the About window.
         public init(statusTitle: @escaping () -> String,
                     trialLine: @escaping () -> String?,
                     openEditor: @escaping () -> Void,
                     openCheckout: @escaping () -> Void,
+                    openSettings: @escaping () -> Void,
                     checkForUpdates: @escaping () -> Void,
                     showAbout: @escaping () -> Void) {
             self.statusTitle = statusTitle
             self.trialLine = trialLine
             self.openEditor = openEditor
             self.openCheckout = openCheckout
+            self.openSettings = openSettings
             self.checkForUpdates = checkForUpdates
             self.showAbout = showAbout
         }
@@ -165,7 +169,7 @@ public final class StatusItemController {
     ///
     /// - Parameter sender: The status item's button.
     @objc private func iconClicked(_ sender: Any?) {
-        let event = NSApp.currentEvent
+        let event = NSApplication.shared.currentEvent
         handleClick(type: event?.type, modifiers: event?.modifierFlags ?? [])
     }
 
@@ -209,7 +213,7 @@ public final class StatusItemController {
         items += [
             .separator(),
             edit,
-            NSMenuItem(title: "Settings…", action: nil, keyEquivalent: Self.settingsKeyEquivalent),
+            actionItem("Settings…", #selector(openSettings), key: Self.settingsKeyEquivalent),
             .separator(),
             actionItem("Check for Updates…", #selector(checkForUpdates)),
             actionItem("About Zones", #selector(showAbout)),
@@ -244,6 +248,11 @@ public final class StatusItemController {
     /// Menu action: opens the page where Zones is bought.
     @objc private func openCheckout() {
         actions.openCheckout()
+    }
+
+    /// Menu action: opens the Settings window.
+    @objc private func openSettings() {
+        actions.openSettings()
     }
 
     /// Menu action: looks for a new version.

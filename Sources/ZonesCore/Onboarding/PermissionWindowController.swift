@@ -53,7 +53,7 @@ public final class PermissionWindowController: NSWindowController {
     /// Bring the window in front of whatever the user is doing. Zones is an
     /// accessory app, so without activating it the window can open behind.
     public func present() {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }

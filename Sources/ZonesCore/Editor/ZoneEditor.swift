@@ -64,7 +64,7 @@ public final class ZoneEditor {
     /// - Parameter screen: The screen to cover and edit the layout of.
     public func present(on screen: NSScreen) {
         if let window {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApplication.shared.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
 
             return
@@ -75,7 +75,7 @@ public final class ZoneEditor {
         let canvas = makeCanvas(for: identity, size: frame.size)
         let window = ZoneEditorWindow(frame: frame, canvas: canvas)
         self.window = window
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
         ZonesLog.info(Self.logPrefix, "opened on \(identity.key) — \(canvas.tree.leafCount) zones")

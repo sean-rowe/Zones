@@ -118,7 +118,7 @@ public enum MoveToApplications {
 
         // Zones runs as an accessory, so it is not frontmost by default and an
         // alert can open behind whatever the user is looking at.
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
 
         guard alert.runModal() == .alertFirstButtonReturn else {
             ZonesLog.info(logPrefix, "user declined the move to /Applications")
@@ -245,7 +245,7 @@ public enum MoveToApplications {
     static func finishRelaunch(failure: String?,
                                onFailure: () -> Void,
                                report: (String, String) -> Void = reportFailure,
-                               terminate: () -> Void = { NSApp.terminate(nil) }) {
+                               terminate: () -> Void = { NSApplication.shared.terminate(nil) }) {
         if let failure {
             ZonesLog.error(logPrefix, "relaunch from /Applications failed: \(failure)")
             report("Zones was moved but could not restart",
@@ -268,7 +268,7 @@ public enum MoveToApplications {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = detail
-        NSApp.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate(ignoringOtherApps: true)
         alert.runModal()
     }
 }
