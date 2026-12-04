@@ -52,6 +52,15 @@ final class LayoutTemplateSteps {
                                "zone \(zone.index) is not as high as zone \(first.index)")
             }
         }
+        registry.then("every zone is ([0-9.]+) wide and ([0-9.]+) high") { args in
+            let width = Double(args[0])!
+            let height = Double(args[1])!
+
+            for zone in self.layout.zones {
+                XCTAssertEqual(zone.rect.width, width, accuracy: Self.tolerance, "zone \(zone.index) width")
+                XCTAssertEqual(zone.rect.height, height, accuracy: Self.tolerance, "zone \(zone.index) height")
+            }
+        }
         registry.then("zone (\\d+) is the full height") { args in
             guard let zone = self.layout.zone(at: Int(args[0])!) else {
                 return XCTFail("no zone \(args[0])")

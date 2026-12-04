@@ -48,6 +48,15 @@ final class HotKeyDisplayMoveTests: XCTestCase {
                              height: Desktop.height - Desktop.menuBarHeight)
     )
 
+    /// A third display, right of `right`, for the wrap test: with only two
+    /// displays the previous and the next display are the same one.
+    private let farRight = ScreenGeometry(
+        identity: DisplayIdentity(key: "far-right", source: .uuid),
+        frame: CGRect(x: Desktop.width * 2, y: 0, width: Desktop.width, height: Desktop.height),
+        visibleFrame: CGRect(x: Desktop.width * 2, y: 0, width: Desktop.width,
+                             height: Desktop.height - Desktop.menuBarHeight)
+    )
+
     private let spacing = ZoneSpacing()
     private var manager: HotKeyManager!
     private var snappedFrames: [CGRect] = []
@@ -98,13 +107,26 @@ final class HotKeyDisplayMoveTests: XCTestCase {
         assertSnapped(toZone: 1, of: right)
     }
 
-    func testThePreviousDisplayWrapsRoundFromTheFirst() {
-        layouts = [left.identity: LayoutTemplate.columns(2), right.identity: LayoutTemplate.columns(2)]
+    func testThePreviousDisplayWrapsRoundFromTheFirstToTheLast() {
+        manager.displaysProvider = { [left, right, farRight] in [left, right, farRight] }
+        layouts = [left.identity: LayoutTemplate.columns(2), right.identity: LayoutTemplate.columns(2),
+                   farRight.identity: LayoutTemplate.columns(2)]
         placeWindow(inZone: 0, of: left)
 
         XCTAssertTrue(press(Key.previous))
 
-        assertSnapped(toZone: 0, of: right)
+        assertSnapped(toZone: 0, of: farRight)
+    }
+
+    func testThePreviousDisplayIsTheOneBefore() {
+        manager.displaysProvider = { [left, right, farRight] in [left, right, farRight] }
+        layouts = [left.identity: LayoutTemplate.columns(2), right.identity: LayoutTemplate.columns(2),
+                   farRight.identity: LayoutTemplate.columns(2)]
+        placeWindow(inZone: 1, of: farRight)
+
+        XCTAssertTrue(press(Key.previous))
+
+        assertSnapped(toZone: 1, of: right)
     }
 
     func testAWindowInNoZoneGoesToTheFirstZoneOfTheNextDisplay() {

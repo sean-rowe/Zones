@@ -22,7 +22,7 @@ Feature: Layout templates
   Scenario: A 2×2 grid generates four equal zones
     Given the grid template with 2 rows and 2 columns
     Then the layout has 4 zones
-    And every zone is the same size
+    And every zone is 0.5 wide and 0.5 high
     And the zones tile the unit square exactly
 
   Scenario: Priority grid generates a wide primary and stacked secondaries
