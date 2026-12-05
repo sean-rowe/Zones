@@ -67,6 +67,28 @@ echo "==> signing appcast for: ${DMGS[*]}"
     --download-url-prefix "$DOWNLOAD_PREFIX" \
     -o appcast.xml
 
+# Every file the feed names has to be in build/, where publish-release.sh
+# takes it from. generate_appcast moves deltas from builds older than the
+# oldest item into old_updates even while an older item still lists them
+# (Tack 1.0.43 shipped only after seven were copied back by hand). They are
+# copied back here; a file that is in neither folder stops the run.
+RETIRED_DIR="build/old_updates"
+ENCLOSURE_URL_REGEX='<enclosure[^>]*[[:space:]]url="[^"]*"'
+
+while read -r feed_file; do
+    if [[ -f "build/$feed_file" ]]; then
+        continue
+    fi
+
+    if [[ ! -f "$RETIRED_DIR/$feed_file" ]]; then
+        echo "appcast.xml names $feed_file, but neither build/ nor $RETIRED_DIR has it" >&2
+        exit 1
+    fi
+
+    cp -p "$RETIRED_DIR/$feed_file" "build/$feed_file"
+    echo "    restored $feed_file from $RETIRED_DIR (the feed still lists it)"
+done < <(grep -oE "$ENCLOSURE_URL_REGEX" appcast.xml | sed -E 's/.*url="//; s/"$//; s#.*/##' | sort -u)
+
 shopt -s nullglob
 STAGED_DMGS=(build/Zones-*.dmg)
 if [[ ${#STAGED_DMGS[@]} -eq 0 ]]; then
