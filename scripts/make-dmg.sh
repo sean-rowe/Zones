@@ -56,11 +56,15 @@ rm -rf "$STAGING"
 
 # Signing the DMG itself means Gatekeeper can verify it before mounting.
 # Prefer Developer ID; fall back to whatever signed the app.
-IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+# shellcheck source=release-keychain.sh
+source "$REPO_ROOT/scripts/release-keychain.sh"
+unlock_release_keychain
+
+IDENTITY="$(security find-identity -v -p codesigning "${RELEASE_KEYCHAINS[@]+"${RELEASE_KEYCHAINS[@]}"}" 2>/dev/null \
     | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/' || true)"
 if [[ -n "$IDENTITY" ]]; then
     echo "==> signing DMG as: $IDENTITY"
-    codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+    codesign --force --timestamp --sign "$IDENTITY" "${RELEASE_KEYCHAIN_ARGS[@]+"${RELEASE_KEYCHAIN_ARGS[@]}"}" "$DMG"
     codesign --verify --verbose=2 "$DMG"
 else
     echo "    note: no Developer ID Application certificate found — DMG left unsigned."
