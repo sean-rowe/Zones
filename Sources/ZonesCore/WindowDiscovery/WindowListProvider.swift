@@ -231,9 +231,11 @@ public struct WindowListProvider: WindowProvider {
 
     /// Picks a listed window's counterpart among its application's
     /// Accessibility windows: the one with the same window ID, else the only
-    /// one, else the one at the same frame. The ID comes first because a
-    /// window that has just been dragged or snapped is no longer where its
-    /// listing says.
+    /// candidate when its ID is unknown, else a candidate with an unknown ID
+    /// at the same frame. Candidates whose window ID is known to differ are
+    /// never chosen by either fallback. The ID comes first because a window
+    /// that has just been dragged or snapped is no longer where its listing
+    /// says.
     ///
     /// - Parameters:
     ///   - window: the window as the window server lists it.
@@ -244,23 +246,29 @@ public struct WindowListProvider: WindowProvider {
     static func counterpart<Candidate>(of window: WindowInfo, among candidates: [Candidate],
                                        windowID: (Candidate) -> CGWindowID?,
                                        frame: (Candidate) -> CGRect?) -> Candidate? {
-        if let sameID = candidates.first(where: { windowID($0) == window.windowID }) {
-            return sameID
+        let identified = candidates.map { (candidate: $0, id: windowID($0)) }
+
+        if let sameID = identified.first(where: { $0.id == window.windowID }) {
+            return sameID.candidate
         }
 
+        let unidentified = identified.filter { $0.id == nil }
+
         if candidates.count == 1 {
-            return candidates[0]
+            return unidentified.first?.candidate
         }
 
         let tolerance = WindowMatcher.frameMatchTolerance
 
-        return candidates.first { candidate in
-            guard let candidateFrame = frame(candidate) else { return false }
+        return unidentified.first { entry in
+            guard let candidateFrame = frame(entry.candidate) else {
+                return false
+            }
 
             return abs(candidateFrame.origin.x - window.bounds.origin.x) < tolerance
                 && abs(candidateFrame.origin.y - window.bounds.origin.y) < tolerance
                 && abs(candidateFrame.width - window.bounds.width) < tolerance
                 && abs(candidateFrame.height - window.bounds.height) < tolerance
-        }
+        }?.candidate
     }
 }

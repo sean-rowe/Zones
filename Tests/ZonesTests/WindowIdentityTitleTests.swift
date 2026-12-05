@@ -122,6 +122,38 @@ final class WindowIdentityTitleTests: XCTestCase {
         XCTAssertNil(match)
     }
 
+    func testCounterpartSkipsSingleCandidateWithDifferentKnownWindowID() {
+        let window = untitledWindow(id: 10, bounds: Self.defaultBounds)
+        let otherWindow = Candidate(id: 20, frame: Self.defaultBounds, title: "Other")
+
+        let match = WindowListProvider.counterpart(of: window, among: [otherWindow],
+                                                   windowID: \.id, frame: \.frame)
+
+        XCTAssertNil(match)
+    }
+
+    func testCounterpartSkipsFrameMatchWithDifferentKnownWindowID() {
+        let window = untitledWindow(id: 10, bounds: Self.defaultBounds)
+        let sameFrameDifferentID = Candidate(id: 20, frame: Self.defaultBounds, title: "Wrong")
+        let elsewhere = Candidate(id: 30, frame: CGRect(x: 900, y: 500, width: 600, height: 400), title: "Other")
+
+        let match = WindowListProvider.counterpart(of: window, among: [sameFrameDifferentID, elsewhere],
+                                                   windowID: \.id, frame: \.frame)
+
+        XCTAssertNil(match)
+    }
+
+    func testCounterpartAllowsUnknownIDFrameMatchAlongsideDifferentKnownID() {
+        let window = untitledWindow(id: 10, bounds: Self.defaultBounds)
+        let sameFrameDifferentID = Candidate(id: 20, frame: Self.defaultBounds, title: "Wrong")
+        let sameFrameUnknownID = Candidate(id: nil, frame: Self.defaultBounds, title: "Right")
+
+        let match = WindowListProvider.counterpart(of: window, among: [sameFrameDifferentID, sameFrameUnknownID],
+                                                   windowID: \.id, frame: \.frame)
+
+        XCTAssertEqual(match, sameFrameUnknownID)
+    }
+
     // MARK: - AC 1: Display reconnect
 
     /// Restores two untitled windows of one app to their distinct remembered
