@@ -14,6 +14,10 @@
 # release unlocks the keychain and points codesign, security and notarytool at
 # it. Without one, everything reads the login keychain, exactly as before.
 
+# Every script that sources this one already sets pipefail; set here as well so
+# a pipeline in this file never hides a failure whoever sources it.
+set -o pipefail
+
 RELEASE_KEYCHAIN="${ZONES_RELEASE_KEYCHAIN:-$HOME/Library/Keychains/tack-release.keychain-db}"
 RELEASE_KEYCHAIN_PASSWORD_FILE="${ZONES_RELEASE_KEYCHAIN_PASSWORD_FILE:-$HOME/.config/tack-release/keychain-password}"
 # The setup lives in the Tack repository; Zones has no setup of its own.
