@@ -282,13 +282,17 @@ final class SettingsWindowTests: XCTestCase {
 
         settings.update { $0.excludedBundleIdentifiers = [Self.alpha.bundleIdentifier] }
 
+        // The License tab as someone mid-trial sees it.
+        let license = try LicensePaneHarness()
+        defer { license.tearDown() }
+
         let controller = SettingsWindowController(panes: [
             GeneralSettingsPane(settings: settings),
             ShortcutsSettingsPane(settings: settings, confirmShadowedChord: { _, _ in false }),
             WorkspacesSettingsPane(store: makeWorkspaceStore(holding: [Self.coding, Self.writing]),
                                    confirmShadowedChord: { _, _ in false }),
             makeExcludedAppsPane(),
-        ])
+        ] + LicenseSettingsPane.panes(for: license.makeModel()))
         let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
 
         // Light, so text drawn for a dark appearance does not vanish into the
