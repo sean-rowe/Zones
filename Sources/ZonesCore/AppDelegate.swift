@@ -17,6 +17,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `finishPendingWrites()` by default.
     lazy var finishApp: () -> Void = { [controller] in controller.finishPendingWrites() }
 
+    /// Seam: answers a link the app was opened with. The controller's
+    /// `handleLink(_:)` by default.
+    lazy var openLink: (URL) -> Void = { [controller] in controller.handleLink($0) }
+
     /// Hold the controller that does the app's actual work.
     ///
     /// - Parameter controller: The controller to start once the app has launched.
@@ -54,6 +58,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         startApp()
+    }
+
+    /// zones:// links: the thanks page's one-click activation.
+    ///
+    /// - Parameters:
+    ///   - application: The app.
+    ///   - urls: The links it was opened with.
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            openLink(url)
+        }
     }
 
     /// Lets writes still in flight reach the disk before the process ends.

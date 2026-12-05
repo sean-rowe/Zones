@@ -54,7 +54,8 @@ final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     /// - Parameters:
     ///   - settings: The settings the panes read and write.
     ///   - workspaces: The saved workspaces the Workspaces tab manages.
-    convenience init(settings: Settings, workspaces: WorkspaceProfileStore) {
+    ///   - license: The License tab's model; nil leaves the tab out.
+    convenience init(settings: Settings, workspaces: WorkspaceProfileStore, license: LicensePaneModel? = nil) {
         self.init(panes: [
             GeneralSettingsPane(settings: settings),
             ShortcutsSettingsPane(settings: settings,
@@ -62,7 +63,7 @@ final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
             WorkspacesSettingsPane(store: workspaces,
                                    releaseFromActions: { combo in settings.update { $0.shortcuts.release(combo) } }),
             ExcludedAppsSettingsPane(settings: settings),
-        ])
+        ] + LicenseSettingsPane.panes(for: license))
     }
 
     /// Not supported: the window is built in code.

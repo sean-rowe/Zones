@@ -30,7 +30,15 @@ public final class ZonesController {
     private var editor: ZoneEditor?
 
     /// The Settings window, built the first time it is asked for.
-    private lazy var settingsWindowController = SettingsWindowController(settings: settings, workspaces: workspaces)
+    private lazy var settingsWindowController = SettingsWindowController(settings: settings, workspaces: workspaces,
+                                                                         license: licenseCoordinator.paneModel)
+
+    /// The License pane's model, the activation link and the launch check.
+    lazy var licenseCoordinator = LicenseCoordinator(
+        licensing: licensing,
+        openURL: { [weak self] in self?.openURL($0) },
+        licenseDidChange: { [weak self] in self?.rebuildMenu() }
+    )
 
     private lazy var statusItemController = StatusItemController(actions: makeStatusItemActions())
     private let dragSnapCoordinator: DragSnapCoordinator
@@ -209,6 +217,7 @@ public final class ZonesController {
         observeEnvironment()
         prepareTrialReminders()
         checkTrialReminders()
+        licenseCoordinator.revalidateRemembered()
 
         let onboarding = OnboardingWindowController()
         self.onboarding = onboarding
