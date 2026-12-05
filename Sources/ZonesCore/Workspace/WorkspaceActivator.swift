@@ -82,18 +82,6 @@ public final class WorkspaceActivator {
         let frame: CGRect
     }
 
-    /// An open window two ways.
-    private struct OpenWindow {
-        /// As `listWindows()` gives it. Zone memory is keyed by this: the
-        /// drag and display-change paths record from that list, whose titles
-        /// the window server may withhold.
-        let listed: WindowInfo
-
-        /// With its title read through Accessibility where the window server
-        /// withheld it, so an app's windows can be told apart.
-        let titled: WindowInfo
-    }
-
     private let layouts: LayoutStore
     private let settings: Settings
     private let assignmentStore: ZoneAssignmentStore
@@ -111,8 +99,9 @@ public final class WorkspaceActivator {
     /// Moves a just-opened app's window to a frame in CG screen coordinates.
     public var snapLaunchedWindow: (AXUIElement, CGRect) -> Void
 
-    /// The window-server listing of a just-opened app's window, so zone
-    /// memory can name it; nil when it is not listed yet.
+    /// A just-opened app's window as the window server lists it, with its
+    /// title read through Accessibility, so zone memory can name it; nil
+    /// when it is not listed yet.
     public var listedWindow: (AXUIElement) -> WindowInfo?
 
     /// Told the bundle identifier of each app this activator opens, before
@@ -154,9 +143,9 @@ public final class WorkspaceActivator {
         }
 
         self.listedWindow = { element in
-            WindowMatcher().cgWindowID(for: element).flatMap { id in
-                windowProvider.listWindows().first { $0.windowID == id }
-            }
+            WindowMatcher().cgWindowID(for: element)
+                .flatMap { id in windowProvider.listWindows().first { $0.windowID == id } }
+                .map(windowProvider.resolvingTitle(of:))
         }
     }
 
@@ -166,12 +155,9 @@ public final class WorkspaceActivator {
     /// - Parameter name: What the menu will call the profile.
     /// - Returns: The profile, not yet saved.
     public func captureCurrentWorkspace(named name: String) -> WorkspaceProfile {
-        let windows = openWindows()
-        let listedByID = Dictionary(windows.map { ($0.titled.windowID, $0.listed) }) { first, _ in first }
-
-        return WorkspaceProfile.capture(named: name, displays: displaysProvider(), layouts: layouts,
-                                        windows: windows.map(\.titled)) { [assignmentStore] window in
-            assignmentStore.assignment(for: listedByID[window.windowID] ?? window)
+        WorkspaceProfile.capture(named: name, displays: displaysProvider(), layouts: layouts,
+                                 windows: windowProvider.listWindowsResolvingTitles()) { [assignmentStore] window in
+            assignmentStore.assignment(for: window)
         }
     }
 
@@ -191,9 +177,8 @@ public final class WorkspaceActivator {
         let generation = activationGeneration
         let displays = displaysProvider()
         let layoutIDs = Dictionary(profile.displayLayouts.map { ($0.display, $0.layoutID) }) { first, _ in first }
-        let windows = openWindows()
-        let listedByID = Dictionary(windows.map { ($0.titled.windowID, $0.listed) }) { first, _ in first }
-        var appsWithWindows = Set(windows.compactMap(\.titled.bundleIdentifier))
+        let windows = windowProvider.listWindowsResolvingTitles()
+        var appsWithWindows = Set(windows.compactMap(\.bundleIdentifier))
         var activation = WorkspaceActivation()
 
         applyLayouts(layoutIDs, on: displays)
@@ -201,7 +186,7 @@ public final class WorkspaceActivator {
         let targets = profile.placements.map { target(of: $0, layoutIDs: layoutIDs, on: displays) }
         let claims = Self.claimWindows(for: profile.placements.indices.filter { targets[$0] != nil }
                                            .map { ($0, profile.placements[$0].matcher) },
-                                       from: windows.map(\.titled))
+                                       from: windows)
 
         for (index, placement) in profile.placements.enumerated() {
             guard let target = targets[index] else {
@@ -211,7 +196,7 @@ public final class WorkspaceActivator {
             }
 
             if let window = claims[index] {
-                if place(window, listedAs: listedByID[window.windowID] ?? window, for: placement, at: target) {
+                if place(window, for: placement, at: target) {
                     activation.placed.append(placement)
                 } else {
                     activation.skipped.append(placement)
@@ -257,17 +242,6 @@ public final class WorkspaceActivator {
         }
 
         return claims
-    }
-
-    /// The open windows, both as listed and with their titles resolved.
-    ///
-    /// - Returns: The windows, front to back.
-    private func openWindows() -> [OpenWindow] {
-        let listedByID = Dictionary(windowProvider.listWindows().map { ($0.windowID, $0) }) { first, _ in first }
-
-        return windowProvider.listWindowsResolvingTitles().map {
-            OpenWindow(listed: listedByID[$0.windowID] ?? $0, titled: $0)
-        }
     }
 
     /// Gives each attached display the layout the profile names for it, when
@@ -319,17 +293,15 @@ public final class WorkspaceActivator {
     ///
     /// - Parameters:
     ///   - window: The window, with its title resolved.
-    ///   - listed: The same window as zone memory names it.
     ///   - placement: The placement it fills.
     ///   - target: Where it goes.
     /// - Returns: Whether the window moved.
-    private func place(_ window: WindowInfo, listedAs listed: WindowInfo, for placement: ProfilePlacement,
-                       at target: Target) -> Bool {
+    private func place(_ window: WindowInfo, for placement: ProfilePlacement, at target: Target) -> Bool {
         guard snapWindow(window, target.frame) else {
             return false
         }
 
-        remember(listed, for: placement, at: target)
+        remember(window, for: placement, at: target)
 
         return true
     }
@@ -384,7 +356,7 @@ public final class WorkspaceActivator {
     /// Records in zone memory that a window fills a placement's zones.
     ///
     /// - Parameters:
-    ///   - window: The window, as listed.
+    ///   - window: The window, with its title resolved.
     ///   - placement: The placement.
     ///   - target: Where it went.
     private func remember(_ window: WindowInfo, for placement: ProfilePlacement, at target: Target) {

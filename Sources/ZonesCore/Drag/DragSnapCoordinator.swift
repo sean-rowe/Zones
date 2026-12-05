@@ -135,11 +135,15 @@ public final class DragSnapCoordinator {
             return
         }
 
+        // Zone memory names a window by its title, which the window server
+        // withholds without Screen Recording; Accessibility still gives it.
+        let named = parts.dragMonitor.windowProvider.resolvingTitle(of: window)
+
         if shouldSnap, let hit = overlay.lastHitResult {
-            parts.snapper.snap(window: window, to: hit.boundingCGFrame)
-            rememberZone(of: window, hit: hit, releasedAt: location)
+            parts.snapper.snap(window: named, to: hit.boundingCGFrame)
+            rememberZone(of: named, hit: hit, releasedAt: location)
         } else if !shouldSnap {
-            parts.assignmentStore.removeAssignment(for: window)
+            parts.assignmentStore.removeAssignment(for: named)
         }
 
         overlay.hide()

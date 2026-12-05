@@ -191,7 +191,9 @@ public final class WindowRestorer {
 
         guard !displays.isEmpty else { return }
 
-        for window in windowProvider.listWindows() {
+        // Titles through Accessibility: without Screen Recording the window
+        // server lists every window of an app under the same, empty name.
+        for window in windowProvider.listWindowsResolvingTitles() {
             restoreOrRescue(window, displays: displays)
         }
     }

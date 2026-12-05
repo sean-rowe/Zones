@@ -20,6 +20,13 @@ public protocol WindowProvider {
     ///
     /// - Returns: every admitted window, front to back.
     func listWindowsResolvingTitles() -> [WindowInfo]
+
+    /// One window with its title filled in where the window server withheld
+    /// it, for naming a window without listing the rest.
+    ///
+    /// - Parameter window: the window as listed.
+    /// - Returns: the window, with a title when one can be had.
+    func resolvingTitle(of window: WindowInfo) -> WindowInfo
 }
 
 extension WindowProvider {
@@ -27,6 +34,12 @@ extension WindowProvider {
     ///
     /// - Returns: the same windows `listWindows()` gives.
     public func listWindowsResolvingTitles() -> [WindowInfo] { listWindows() }
+
+    /// By default a provider has no better source of titles than its list.
+    ///
+    /// - Parameter window: the window as listed.
+    /// - Returns: the same window.
+    public func resolvingTitle(of window: WindowInfo) -> WindowInfo { window }
 }
 
 /// What `listWindows` decided about one window the system reported.
@@ -147,6 +160,18 @@ public struct WindowListProvider: WindowProvider {
         return windows.map { Self.resolvingTitle(of: $0, among: axWindowsByPID[$0.ownerPID] ?? []) }
     }
 
+    /// Asks one window's application for its title over Accessibility, when
+    /// the window server gave none.
+    ///
+    /// - Parameter window: the window as the window server lists it.
+    /// - Returns: the window with a title, or unchanged when it already has
+    ///   one or none can be found.
+    public func resolvingTitle(of window: WindowInfo) -> WindowInfo {
+        guard Self.lacksTitle(window) else { return window }
+
+        return Self.resolvingTitle(of: window, among: AccessibilityElement(pid: window.ownerPID).windows ?? [])
+    }
+
     /// Builds a `WindowInfo` from a window-server entry, if Zones may move
     /// the window.
     ///
@@ -192,38 +217,58 @@ public struct WindowListProvider: WindowProvider {
     ///   one or none can be found.
     private static func resolvingTitle(of window: WindowInfo,
                                        among axWindows: [AccessibilityElement]) -> WindowInfo {
-        guard lacksTitle(window),
-              let title = title(forWindowAt: window.bounds, among: axWindows),
+        guard lacksTitle(window) else { return window }
+
+        let matcher = WindowMatcher()
+
+        guard let title = counterpart(of: window, among: axWindows,
+                                      windowID: { matcher.cgWindowID(for: $0.element) },
+                                      frame: \.frame)?.title,
               !title.isEmpty else { return window }
 
         return window.retitled(title)
     }
 
-    /// Finds the title of the Accessibility window that sits where a
-    /// window-server window does.
+    /// Picks a listed window's counterpart among its application's
+    /// Accessibility windows: the one with the same window ID, else the only
+    /// candidate when its ID is unknown, else a candidate with an unknown ID
+    /// at the same frame. Candidates whose window ID is known to differ are
+    /// never chosen by either fallback. The ID comes first because a window
+    /// that has just been dragged or snapped is no longer where its listing
+    /// says.
     ///
     /// - Parameters:
-    ///   - bounds: the window's bounds, in CG coordinates.
-    ///   - axWindows: the Accessibility windows of the owning application.
-    /// - Returns: the title of the only window, or of the one whose frame
-    ///   matches; nil when none matches.
-    private static func title(forWindowAt bounds: CGRect,
-                              among axWindows: [AccessibilityElement]) -> String? {
-        if axWindows.count == 1 {
-            return axWindows[0].title
+    ///   - window: the window as the window server lists it.
+    ///   - candidates: the application's Accessibility windows.
+    ///   - windowID: reads a candidate's window ID, nil when it cannot.
+    ///   - frame: reads a candidate's frame, nil when it cannot.
+    /// - Returns: the counterpart, or nil when none can be told apart.
+    static func counterpart<Candidate>(of window: WindowInfo, among candidates: [Candidate],
+                                       windowID: (Candidate) -> CGWindowID?,
+                                       frame: (Candidate) -> CGRect?) -> Candidate? {
+        let identified = candidates.map { (candidate: $0, id: windowID($0)) }
+
+        if let sameID = identified.first(where: { $0.id == window.windowID }) {
+            return sameID.candidate
+        }
+
+        let unidentified = identified.filter { $0.id == nil }
+
+        if candidates.count == 1 {
+            return unidentified.first?.candidate
         }
 
         let tolerance = WindowMatcher.frameMatchTolerance
 
-        let match = axWindows.first { axWindow in
-            guard let frame = axWindow.frame else { return false }
+        return unidentified.first { entry in
+            guard let candidateFrame = frame(entry.candidate) else {
+                return false
+            }
 
-            return abs(frame.origin.x - bounds.origin.x) < tolerance
-                && abs(frame.origin.y - bounds.origin.y) < tolerance
-                && abs(frame.width - bounds.width) < tolerance
-                && abs(frame.height - bounds.height) < tolerance
-        }
-
-        return match?.title
+            return abs(candidateFrame.origin.x - window.bounds.origin.x) < tolerance
+                && abs(candidateFrame.origin.y - window.bounds.origin.y) < tolerance
+                && abs(candidateFrame.width - window.bounds.width) < tolerance
+                && abs(candidateFrame.height - window.bounds.height) < tolerance
+        }?.candidate
     }
 }
