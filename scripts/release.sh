@@ -57,8 +57,7 @@ fi
 
 echo
 echo "release complete: build/Zones-$VERSION.dmg (notarized and stapled)"
-echo "publish: commit appcast.xml, then run the gh release create command that"
-echo "         make-appcast.sh printed above. It is built from what this release"
-echo "         actually produced, so it names the delta files only when there"
-echo "         are any — restating it here is how the two drift apart."
+echo "publish: commit appcast.xml, push the tag v$VERSION to GitLab, then run"
+echo "         ./scripts/publish-release.sh --version $VERSION, which uploads the"
+echo "         feed and every file it points at to GitLab."
 echo "  then deploy from the zones-web repository."

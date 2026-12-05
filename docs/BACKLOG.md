@@ -225,5 +225,5 @@ address.
 Ports of Tack's `scripts/` and `packaging/`. Sparkle appcast, DMG, notarize,
 staple. Two rules carried over: never pipe a build step into `tail` (it hides
 the exit status, and a notarization failure once looked like success), and the
-website lives in its own repo which fetches artifacts from a GitHub Release and
+website lives in its own repo which fetches artifacts from a GitLab release and
 refuses to publish an incomplete set.

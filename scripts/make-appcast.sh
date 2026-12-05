@@ -8,8 +8,8 @@
 #
 # This script builds and signs the feed, and stops there. Publishing belongs
 # to the zones-web repository, which serves the site: hand it the artifacts as
-# a GitHub Release (the closing message prints the command) and its deploy
-# fetches them in, refusing to publish an incomplete set.
+# a GitLab release (publish-release.sh; the closing message says how) and its
+# deploy fetches them in, refusing to publish an incomplete set.
 #
 # They are served at, and these URLs are compiled into every shipped binary:
 #   https://zones.pinyridgelabs.com/appcast.xml
@@ -67,6 +67,28 @@ echo "==> signing appcast for: ${DMGS[*]}"
     --download-url-prefix "$DOWNLOAD_PREFIX" \
     -o appcast.xml
 
+# Every file the feed names has to be in build/, where publish-release.sh
+# takes it from. generate_appcast moves deltas from builds older than the
+# oldest item into old_updates even while an older item still lists them
+# (Tack 1.0.43 shipped only after seven were copied back by hand). They are
+# copied back here; a file that is in neither folder stops the run.
+RETIRED_DIR="build/old_updates"
+ENCLOSURE_URL_REGEX='<enclosure[^>]*[[:space:]]url="[^"]*"'
+
+while read -r feed_file; do
+    if [[ -f "build/$feed_file" ]]; then
+        continue
+    fi
+
+    if [[ ! -f "$RETIRED_DIR/$feed_file" ]]; then
+        echo "appcast.xml names $feed_file, but neither build/ nor $RETIRED_DIR has it" >&2
+        exit 1
+    fi
+
+    cp -p "$RETIRED_DIR/$feed_file" "build/$feed_file"
+    echo "    restored $feed_file from $RETIRED_DIR (the feed still lists it)"
+done < <(grep -oE "$ENCLOSURE_URL_REGEX" appcast.xml | sed -E 's/.*url="//; s/"$//; s#.*/##' | sort -u)
+
 shopt -s nullglob
 STAGED_DMGS=(build/Zones-*.dmg)
 if [[ ${#STAGED_DMGS[@]} -eq 0 ]]; then
@@ -90,15 +112,8 @@ fi
 echo "    feed's newest item: $FEED_NEWEST"
 
 echo
-echo "built appcast.xml and build/ artifacts — publish them with:"
-
-RELEASE_ASSETS="appcast.xml build/Zones-*.dmg"
-DELTA_FILES=(build/*.delta)
-if (( ${#DELTA_FILES[@]} > 0 )); then
-    RELEASE_ASSETS="$RELEASE_ASSETS build/*.delta"
-fi
-
-echo "  gh release create v$NEWEST_VERSION $RELEASE_ASSETS \\"
-echo "      --repo sean-rowe/Zones --title \"$NEWEST_VERSION\""
+echo "built appcast.xml and build/ artifacts. Commit appcast.xml, push the tag"
+echo "v$NEWEST_VERSION to GitLab, then publish them with:"
+echo "  ./scripts/publish-release.sh --version $NEWEST_VERSION"
 echo
 echo "then deploy the site from the zones-web repository."

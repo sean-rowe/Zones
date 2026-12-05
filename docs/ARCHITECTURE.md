@@ -230,7 +230,8 @@ Two traps Tack records, both of which have cost a release:
    missing locally is deleted from production.
 
 Tack solved (2) by splitting the site into its own repo (`tack-web`) which
-fetches artifacts from a GitHub Release and refuses to deploy an incomplete set.
+fetches artifacts from a release (now on the local GitLab, published by
+`scripts/publish-release.sh`) and refuses to deploy an incomplete set.
 **Zones should be born with that split**, not grow into it.
 
 Licensing and trial (`LicenseStore`, `TrialManager`, `TrialReminder`) come from
