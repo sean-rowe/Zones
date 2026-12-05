@@ -12,6 +12,20 @@ public enum SnapVerdict: Equatable, Sendable {
     public var isAccepted: Bool {
         self == .accepted
     }
+
+    /// True when the window moved into the zone well enough to count as placed.
+    ///
+    /// A single-axis refusal (such as a minimum-size clamp) still counts as
+    /// placed; refusing both size axes means the snap did not take.
+    public var countsAsPlaced: Bool {
+        switch self {
+        case .accepted:
+            return true
+
+        case .axisRefused(let isWidthRefused, let isHeightRefused, _, _):
+            return !(isWidthRefused && isHeightRefused)
+        }
+    }
 }
 
 /// Evaluates whether an actual window frame complies with a requested snap frame,

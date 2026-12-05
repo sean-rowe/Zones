@@ -3,6 +3,15 @@ import CoreGraphics
 @testable import ZonesCore
 
 final class SnapReconcilerTests: XCTestCase {
+    private static let sampleTargetFrame = CGRect(x: 100, y: 100, width: 600, height: 700)
+    private static let widthClampedFrame = CGRect(x: 100, y: 100, width: 908, height: 700)
+    private static let heightClampedFrame = CGRect(x: 100, y: 100, width: 600, height: 900)
+    private static let unchangedDefaultFrame = CGRect(x: 200, y: 200, width: 658, height: 423)
+    private static let bothAxesRefusedMessage = "Refusing both axes must not count as placed"
+    private static let widthRefusedMessage = "Refusing only width must still count as placed"
+    private static let heightRefusedMessage = "Refusing only height must still count as placed"
+    private static let acceptedMessage = "An accepted verdict must count as placed"
+
     func testExactMatchIsAccepted() {
         let frame = CGRect(x: 100, y: 100, width: 800, height: 600)
         let verdict = SnapReconciler.reconcile(actual: frame, target: frame)
@@ -32,6 +41,42 @@ final class SnapReconcilerTests: XCTestCase {
         } else {
             XCTFail("Expected axisRefused verdict")
         }
+    }
+
+    /// Verifies that refusing both width and height does not count as placed.
+    func testBothAxesRefusedDoesNotCountAsPlaced() {
+        let verdict = SnapVerdict.axisRefused(
+            widthRefused: true,
+            heightRefused: true,
+            actual: Self.unchangedDefaultFrame,
+            target: Self.sampleTargetFrame
+        )
+
+        XCTAssertFalse(verdict.countsAsPlaced, Self.bothAxesRefusedMessage)
+    }
+
+    /// Verifies that refusing only one axis still counts as placed.
+    func testSingleAxisRefusedCountsAsPlaced() {
+        let widthOnly = SnapVerdict.axisRefused(
+            widthRefused: true,
+            heightRefused: false,
+            actual: Self.widthClampedFrame,
+            target: Self.sampleTargetFrame
+        )
+        let heightOnly = SnapVerdict.axisRefused(
+            widthRefused: false,
+            heightRefused: true,
+            actual: Self.heightClampedFrame,
+            target: Self.sampleTargetFrame
+        )
+
+        XCTAssertTrue(widthOnly.countsAsPlaced, Self.widthRefusedMessage)
+        XCTAssertTrue(heightOnly.countsAsPlaced, Self.heightRefusedMessage)
+    }
+
+    /// Verifies that an accepted verdict counts as placed.
+    func testAcceptedVerdictCountsAsPlaced() {
+        XCTAssertTrue(SnapVerdict.accepted.countsAsPlaced, Self.acceptedMessage)
     }
 
     func testSourceLevelGuardAgainstCGRectEquality() throws {
