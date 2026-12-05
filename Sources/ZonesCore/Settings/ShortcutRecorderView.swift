@@ -6,7 +6,8 @@ public extension Notification.Name {
     static let hotKeyInterceptionChanged = Notification.Name("Zones.hotKeyInterceptionChanged")
 }
 
-/// A clickable field that records a keyboard shortcut (key combo) and warns on shadowed chords.
+/// A clickable field that records a keyboard shortcut (key combo), asking
+/// before it takes a chord other applications commonly own.
 public final class ShortcutRecorderView: NSView {
     /// The `userInfo` key of `hotKeyInterceptionChanged` whose Bool says
     /// whether the hot key tap should stand down.
@@ -23,6 +24,9 @@ public final class ShortcutRecorderView: NSView {
         /// Halves the spare room to centre the label.
         static let centringDivisor: CGFloat = 2
     }
+
+    /// The font the shortcut is drawn in.
+    private static let font = NSFont.systemFont(ofSize: Metrics.fontSize)
 
     /// What the field shows while it is waiting for a chord.
     private static let recordingPrompt = "Type shortcut..."
@@ -43,17 +47,35 @@ public final class ShortcutRecorderView: NSView {
     /// Called with the new shortcut when the user records or clears one.
     public var onKeyComboChanged: ((KeyCombo) -> Void)?
 
-    /// Called with a warning sentence when the recorded chord is one other
-    /// applications commonly own.
-    public var onShadowingWarning: ((String) -> Void)?
+    /// Asked before a chord other applications commonly own is recorded,
+    /// with the chord and a sentence saying what it would shadow. Returning
+    /// false ends the recording and keeps the shortcut the field had. With
+    /// no handler the chord is recorded.
+    public var confirmShadowedChord: ((KeyCombo, String) -> Bool)?
 
-    private var isRecording = false
+    /// Whether the field is waiting for a chord.
+    public private(set) var isRecording = false
+
+    /// Whether a shadowed-chord confirmation prompt is open.
+    private var isConfirming = false
     private var localMonitor: Any?
     private var windowObserver: NSObjectProtocol?
 
     /// The field's fixed size.
     public override var intrinsicContentSize: NSSize {
         Metrics.fieldSize
+    }
+
+    /// Where the drawn shortcut's baseline sits, so a label in a row aligned
+    /// on first baselines lines up with the text and not with the field's
+    /// bottom edge (a plain view's baseline).
+    public override var firstBaselineOffsetFromTop: CGFloat {
+        Self.baselineFromTop(inHeight: Metrics.fieldSize.height)
+    }
+
+    /// The same baseline, measured from the bottom: the field draws one line.
+    public override var lastBaselineOffsetFromBottom: CGFloat {
+        Metrics.fieldSize.height - firstBaselineOffsetFromTop
     }
 
     /// The field takes focus so that losing it can end a recording.
@@ -95,14 +117,27 @@ public final class ShortcutRecorderView: NSView {
         let label = (isRecording ? Self.recordingPrompt : keyCombo.displayString) as NSString
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: Metrics.fontSize),
+            .font: Self.font,
             .foregroundColor: isRecording ? NSColor.controlAccentColor : NSColor.labelColor,
         ]
 
         let labelSize = label.size(withAttributes: attributes)
         let origin = NSPoint(x: (bounds.width - labelSize.width) / Metrics.centringDivisor,
-                             y: (bounds.height - labelSize.height) / Metrics.centringDivisor)
+                             y: (bounds.height - Self.lineHeight) / Metrics.centringDivisor)
         label.draw(at: origin, withAttributes: attributes)
+    }
+
+    /// Height of one line of the field's font, as AppKit lays text out.
+    private static var lineHeight: CGFloat {
+        NSLayoutManager().defaultLineHeight(for: font)
+    }
+
+    /// The baseline of a line of the field's font centred in a given height.
+    ///
+    /// - Parameter height: The height the line is centred in.
+    /// - Returns: Points from the top of that height down to the baseline.
+    private static func baselineFromTop(inHeight height: CGFloat) -> CGFloat {
+        (height - lineHeight) / Metrics.centringDivisor + NSLayoutManager().defaultBaselineOffset(for: font)
     }
 
     /// A click starts recording, and a second click abandons it.
@@ -158,7 +193,9 @@ public final class ShortcutRecorderView: NSView {
     ///
     /// - Returns: What AppKit decides about giving up focus.
     public override func resignFirstResponder() -> Bool {
-        stopRecording()
+        if !isConfirming {
+            stopRecording()
+        }
 
         return super.resignFirstResponder()
     }
@@ -173,12 +210,17 @@ public final class ShortcutRecorderView: NSView {
 
     /// Act on a key press made while recording.
     ///
-    /// Escape cancels, Delete clears the shortcut, a key with no modifier is
-    /// ignored (a bare key would swallow ordinary typing system-wide), and
-    /// anything else becomes the new shortcut.
+    /// Escape cancels, Delete clears the shortcut, bare keys and Shift-only
+    /// chords are ignored on non-function keys (they would swallow ordinary
+    /// typing system-wide), and anything else becomes the new shortcut.
+    /// Function keys F1 through F20 may stand alone or with Shift.
     ///
     /// - Parameter event: The key press.
     public func handleKeyDown(_ event: NSEvent) {
+        guard isRecording, !isConfirming else {
+            return
+        }
+
         if event.keyCode == Self.cancelKeyCode {
             stopRecording()
 
@@ -192,18 +234,47 @@ public final class ShortcutRecorderView: NSView {
         }
 
         let modifiers = event.modifierFlags.intersection(KeyCombo.chordModifiers)
+        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: modifiers.rawValue)
 
-        guard !modifiers.isEmpty else {
+        guard combo.isValidShortcut else {
             return
         }
 
-        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: modifiers.rawValue)
+        if let warning = KeyCombo.shadowingWarning(for: combo),
+           let confirm = confirmShadowedChord {
+            confirmAndFinish(combo, warning: warning, using: confirm)
 
-        if let warning = KeyCombo.shadowingWarning(for: combo) {
-            onShadowingWarning?(warning)
+            return
         }
 
         record(combo)
+    }
+
+    /// Asks whether to take a shadowed chord after detaching the recorder's
+    /// own observers, so a modal prompt becoming key cannot interrupt the
+    /// recording mid-dialog, then applies the decision once.
+    ///
+    /// - Parameters:
+    ///   - combo: The shadowed chord to ask about.
+    ///   - warning: What the chord is commonly used for.
+    ///   - confirm: The handler returning true to accept the chord.
+    private func confirmAndFinish(_ combo: KeyCombo,
+                                  warning: String,
+                                  using confirm: (KeyCombo, String) -> Bool) {
+        removeObservers()
+        isConfirming = true
+        let accepted = confirm(combo, warning)
+        isConfirming = false
+
+        guard isRecording else {
+            return
+        }
+
+        if accepted {
+            record(combo)
+        } else {
+            stopRecording()
+        }
     }
 
     /// Take a key press for the recorder and keep it from the rest of the app.

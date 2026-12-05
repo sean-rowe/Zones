@@ -90,6 +90,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var restoreOnDisplayChange: Bool = true
     /// Briefly flash the zones when the active layout changes.
     public var flashZonesOnLayoutSwitch: Bool = true
+    /// The shortcut of each keyboard action the user can change.
+    public var shortcuts: ZoneShortcuts = .defaults
 
     /// Every setting at its default: what a fresh install starts with.
     public init() {}
@@ -119,6 +121,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case zoneGap, outerPadding
         case overlayOpacity, snapOnAppLaunch, restoreOnDisplayChange
         case flashZonesOnLayoutSwitch
+        case shortcuts
     }
 
     /// Decode tolerantly: a missing or unreadable setting takes its default
@@ -151,6 +154,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
                                               fallback: defaults.restoreOnDisplayChange)
         flashZonesOnLayoutSwitch = Self.setting(.flashZonesOnLayoutSwitch, in: container,
                                                 fallback: defaults.flashZonesOnLayoutSwitch)
+        shortcuts = Self.setting(.shortcuts, in: container, fallback: defaults.shortcuts)
 
         self = normalized()
     }

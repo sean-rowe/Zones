@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Carbon.HIToolbox
 @testable import ZonesCore
 
 final class KeyComboTests: XCTestCase {
@@ -61,6 +62,89 @@ final class KeyComboTests: XCTestCase {
         XCTAssertTrue(combo.matches(try keyDown(keyCode: 18, modifiers: [.command, .capsLock])))
         XCTAssertFalse(combo.matches(try keyDown(keyCode: 18, modifiers: [.command, .shift])))
         XCTAssertFalse(combo.matches(try keyDown(keyCode: 19, modifiers: .command)))
+    }
+
+    func testMenuKeyEquivalentMapsFunctionAndNavigationKeysToAppKitScalars() {
+        let expectedMappings: [(keyCode: Int, scalar: Int)] = [
+            (kVK_F1, NSF1FunctionKey),
+            (kVK_F2, NSF2FunctionKey),
+            (kVK_F3, NSF3FunctionKey),
+            (kVK_F4, NSF4FunctionKey),
+            (kVK_F5, NSF5FunctionKey),
+            (kVK_F6, NSF6FunctionKey),
+            (kVK_F7, NSF7FunctionKey),
+            (kVK_F8, NSF8FunctionKey),
+            (kVK_F9, NSF9FunctionKey),
+            (kVK_F10, NSF10FunctionKey),
+            (kVK_F11, NSF11FunctionKey),
+            (kVK_F12, NSF12FunctionKey),
+            (kVK_F13, NSF13FunctionKey),
+            (kVK_F14, NSF14FunctionKey),
+            (kVK_F15, NSF15FunctionKey),
+            (kVK_F16, NSF16FunctionKey),
+            (kVK_F17, NSF17FunctionKey),
+            (kVK_F18, NSF18FunctionKey),
+            (kVK_F19, NSF19FunctionKey),
+            (kVK_F20, NSF20FunctionKey),
+            (kVK_ForwardDelete, NSDeleteFunctionKey),
+            (kVK_Home, NSHomeFunctionKey),
+            (kVK_End, NSEndFunctionKey),
+            (kVK_PageUp, NSPageUpFunctionKey),
+            (kVK_PageDown, NSPageDownFunctionKey),
+        ]
+
+        for mapping in expectedMappings {
+            let combo = KeyCombo(keyCode: UInt16(mapping.keyCode),
+                                 modifierFlags: NSEvent.ModifierFlags.command.rawValue)
+            let expected = String(Character(UnicodeScalar(UInt16(mapping.scalar))!))
+            XCTAssertEqual(combo.menuKeyEquivalent, expected, "keyCode \(mapping.keyCode) should map to AppKit scalar")
+        }
+    }
+
+    func testLayoutCharacterFallsBackToASCIICapableLayoutWhenPrimaryHasNoData() throws {
+        let asciiData = try XCTUnwrap(KeyCombo.asciiCapableKeyboardLayoutData())
+        let expected = try XCTUnwrap(KeyCombo.layoutCharacter(for: UInt16(kVK_ANSI_Grave),
+                                                              primaryLayout: { asciiData },
+                                                              fallbackLayout: { nil }))
+        var fallbackCalled = false
+
+        let resolved = KeyCombo.layoutCharacter(
+            for: UInt16(kVK_ANSI_Grave),
+            primaryLayout: { nil },
+            fallbackLayout: {
+                fallbackCalled = true
+
+                return asciiData
+            }
+        )
+
+        XCTAssertTrue(fallbackCalled)
+        XCTAssertEqual(resolved, expected)
+    }
+
+    func testLayoutCharacterSkipsFallbackWhenPrimaryProvidesLayoutData() throws {
+        let asciiData = try XCTUnwrap(KeyCombo.asciiCapableKeyboardLayoutData())
+        var fallbackCalled = false
+
+        let resolved = KeyCombo.layoutCharacter(
+            for: UInt16(kVK_ANSI_Grave),
+            primaryLayout: { asciiData },
+            fallbackLayout: {
+                fallbackCalled = true
+
+                return nil
+            }
+        )
+
+        XCTAssertFalse(fallbackCalled)
+        XCTAssertNotNil(resolved)
+    }
+
+    func testLayoutCharacterReturnsNilWhenNeitherLayoutHasData() {
+        let resolved = KeyCombo.layoutCharacter(for: UInt16(kVK_ANSI_Grave),
+                                                primaryLayout: { nil },
+                                                fallbackLayout: { nil })
+        XCTAssertNil(resolved)
     }
 
     private func keyDown(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) throws -> NSEvent {

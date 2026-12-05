@@ -20,6 +20,9 @@ public final class StatusItemController {
         public var checkForUpdates: () -> Void
         public var showAbout: () -> Void
 
+        /// The editor's shortcut as the user has set it, shown beside its item.
+        public var editorShortcut: () -> KeyCombo
+
         /// - Parameters:
         ///   - statusTitle: Gives the first, unclickable line of the menu.
         ///   - trialLine: Gives the trial line, or nil to leave it out.
@@ -28,13 +31,16 @@ public final class StatusItemController {
         ///   - openSettings: Opens the Settings window.
         ///   - checkForUpdates: Asks the updater to look for a new version.
         ///   - showAbout: Shows the About window.
+        ///   - editorShortcut: Gives the editor's current shortcut; the
+        ///     default one when not given.
         public init(statusTitle: @escaping () -> String,
                     trialLine: @escaping () -> String?,
                     openEditor: @escaping () -> Void,
                     openCheckout: @escaping () -> Void,
                     openSettings: @escaping () -> Void,
                     checkForUpdates: @escaping () -> Void,
-                    showAbout: @escaping () -> Void) {
+                    showAbout: @escaping () -> Void,
+                    editorShortcut: @escaping () -> KeyCombo = { ZoneShortcuts.defaults[.openEditor] }) {
             self.statusTitle = statusTitle
             self.trialLine = trialLine
             self.openEditor = openEditor
@@ -42,6 +48,7 @@ public final class StatusItemController {
             self.openSettings = openSettings
             self.checkForUpdates = checkForUpdates
             self.showAbout = showAbout
+            self.editorShortcut = editorShortcut
         }
     }
 
@@ -53,9 +60,6 @@ public final class StatusItemController {
     private static let toolTip = "Zones — click to edit zones, right-click for the menu"
     private static let autosaveName = "ZonesStatusItem"
 
-    /// The editor's global shortcut, shown beside its menu item.
-    private static let editorKeyEquivalent = "`"
-    private static let editorKeyModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
     private static let settingsKeyEquivalent = ","
     private static let quitKeyEquivalent = "q"
 
@@ -201,11 +205,13 @@ public final class StatusItemController {
             items.append(actionItem(trialLine, #selector(openCheckout)))
         }
 
-        // The editor item shows the global shortcut; a status menu has no key
-        // window, so the equivalent is a label here and HotKeyManager does the
-        // work.
-        let edit = actionItem("Edit Layout…", #selector(openEditor), key: Self.editorKeyEquivalent)
-        edit.keyEquivalentModifierMask = Self.editorKeyModifiers
+        // The editor item shows the global shortcut as the user has set it,
+        // and none when it is cleared; a status menu has no key window, so
+        // the equivalent is a label here and HotKeyManager does the work.
+        let editorShortcut = actions.editorShortcut()
+        let edit = actionItem("Edit Layout…", #selector(openEditor), key: editorShortcut.menuKeyEquivalent ?? "")
+        edit.keyEquivalentModifierMask = editorShortcut.menuKeyEquivalentModifiers
+        edit.allowsAutomaticKeyEquivalentMirroring = false
 
         let quit = NSMenuItem(title: "Quit Zones", action: #selector(NSApplication.terminate(_:)),
                               keyEquivalent: Self.quitKeyEquivalent)
