@@ -91,7 +91,7 @@ final class OneClickActivationSteps {
             try self.startPane(copying: "meet at the usual place at 6")
         }
 
-        registry.when("the license pane refreshes") { _ in try XCTUnwrap(self.model).refresh() }
+        registry.when("the license pane refreshes") { _ in try XCTUnwrap(self.model).paneBecameVisible() }
 
         registry.then("the key field is pre-filled") { _ in
             XCTAssertEqual(try XCTUnwrap(self.model).enteredKey, LicenseScript.validKey)
@@ -157,9 +157,11 @@ final class OneClickActivationSteps {
     /// - Throws: When the scripted licensing cannot be made.
     private func startPane(copying text: String) throws {
         let harness = try LicensePaneHarness()
-        harness.clipboard.copy(text)
         self.harness = harness
+
+        // The pane exists before the copy, so the When step is what finds it.
         model = harness.makeModel()
+        harness.clipboard.copy(text)
     }
 
     /// Hands links to the app, one after another.

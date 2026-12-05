@@ -115,11 +115,16 @@ final class LicensePaneModel {
         refresh()
     }
 
-    /// Makes the model say what is true right now, and offers a key sitting
-    /// on the clipboard.
+    /// Makes the model say what is true right now.
+    ///
+    /// The clipboard is not looked at here: this runs at launch and whenever
+    /// Settings opens on any tab, and reading the clipboard then would be
+    /// reading it behind the user's back. `paneBecameVisible()` does that.
     func refresh() {
         switch dependencies.trialManager.state {
         case .licensed:
+            // Whatever an earlier attempt said no longer applies.
+            feedbackText = Text.noFeedback
             show(status: Text.licensed, isLicensed: true)
 
         case .trial(let days):
@@ -129,8 +134,14 @@ final class LicensePaneModel {
             show(status: Text.trialExpired, isLicensed: false)
         }
 
-        offerClipboardKey()
         onChange()
+    }
+
+    /// Brings the model up to date for a user who is now looking at the
+    /// License tab, and offers a key sitting on the clipboard.
+    func paneBecameVisible() {
+        offerClipboardKey()
+        refresh()
     }
 
     /// Asks the store to activate the key in the field.
@@ -189,6 +200,14 @@ final class LicensePaneModel {
     /// - Parameter result: Success, or why the key was not activated.
     private func finishActivating(with result: Result<Void, LicenseStore.ActivationError>) {
         isActivating = false
+
+        // A link may have licensed the install while this request was out;
+        // a refusal of the typed key is then beside the point.
+        if case .failure = result, dependencies.trialManager.state == .licensed {
+            refresh()
+
+            return
+        }
 
         switch result {
         case .success:

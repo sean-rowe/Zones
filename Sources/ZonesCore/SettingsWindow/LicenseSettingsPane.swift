@@ -73,8 +73,27 @@ final class LicenseSettingsPane: NSView, SettingsPane, NSTextFieldDelegate {
 
     /// Re-reads where the license stands; the trial may have moved on, or a
     /// key been copied, while the window was closed.
+    ///
+    /// The clipboard is offered only while this tab is the one on screen:
+    /// Settings reloads every pane when it opens, whichever tab is showing.
     func reloadFromSettings() {
-        model.refresh()
+        if window == nil {
+            model.refresh()
+        } else {
+            model.paneBecameVisible()
+        }
+    }
+
+    /// The tab view puts a pane in the window when its tab is chosen, which
+    /// is the moment the user starts looking at it.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+
+        guard window != nil else {
+            return
+        }
+
+        model.paneBecameVisible()
     }
 
     /// Keeps the model's key in step with what is typed in the field.

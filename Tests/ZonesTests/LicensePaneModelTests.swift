@@ -179,27 +179,58 @@ final class LicensePaneModelTests: XCTestCase {
 
     func testAKeyOnTheClipboardIsOfferedInTheField() {
         harness.clipboard.copy("  zone-abcd-ef23-4567\n")
+        let model = harness.makeModel()
 
-        XCTAssertEqual(harness.makeModel().enteredKey, LicenseScript.validKey)
+        model.paneBecameVisible()
+
+        XCTAssertEqual(model.enteredKey, LicenseScript.validKey)
+    }
+
+    func testTheClipboardIsLeftAloneUntilThePaneIsLookedAt() {
+        harness.clipboard.copy(LicenseScript.validKey)
+        let model = harness.makeModel()
+
+        model.refresh()
+
+        XCTAssertEqual(harness.clipboard.readCount, 0, "making or refreshing the model must not read the clipboard")
+        XCTAssertEqual(model.enteredKey, "")
+    }
+
+    func testBecomingLicensedClearsWhatAnEarlierAttemptSaid() {
+        harness.fixture.serverAnswer = LicenseScript.refused
+        let model = harness.makeModel()
+        model.enteredKey = LicenseScript.validKey
+        model.activate()
+        XCTAssertFalse(model.feedbackText.isEmpty)
+
+        // A link activates the install while the pane still shows the refusal.
+        harness.fixture.activation = LicenseScript.activation
+        model.refresh()
+
+        XCTAssertEqual(model.feedbackText, "")
+        XCTAssertEqual(model.statusText, "Licensed — thank you!")
     }
 
     func testOrdinaryTextOnTheClipboardStaysOutOfTheField() {
         harness.clipboard.copy("meet at the usual place at 6")
+        let model = harness.makeModel()
 
-        XCTAssertEqual(harness.makeModel().enteredKey, "")
+        model.paneBecameVisible()
+
+        XCTAssertEqual(model.enteredKey, "")
     }
 
     func testTheClipboardIsReadOncePerCopy() {
         harness.clipboard.copy("ordinary text")
         let model = harness.makeModel()
 
-        model.refresh()
-        model.refresh()
+        model.paneBecameVisible()
+        model.paneBecameVisible()
 
         XCTAssertEqual(harness.clipboard.readCount, 1)
 
         harness.clipboard.copy(LicenseScript.validKey)
-        model.refresh()
+        model.paneBecameVisible()
 
         XCTAssertEqual(harness.clipboard.readCount, 2)
         XCTAssertEqual(model.enteredKey, LicenseScript.validKey)
@@ -210,7 +241,7 @@ final class LicensePaneModelTests: XCTestCase {
         model.enteredKey = "ZONE-TYPE"
         harness.clipboard.copy(LicenseScript.validKey)
 
-        model.refresh()
+        model.paneBecameVisible()
 
         XCTAssertEqual(model.enteredKey, "ZONE-TYPE")
     }
@@ -220,6 +251,8 @@ final class LicensePaneModelTests: XCTestCase {
         harness.clipboard.copy(LicenseScript.validKey)
 
         let model = harness.makeModel()
+
+        model.paneBecameVisible()
 
         XCTAssertEqual(harness.clipboard.readCount, 0)
         XCTAssertEqual(model.enteredKey, "")
@@ -269,11 +302,20 @@ final class LicensePaneModelTests: XCTestCase {
         XCTAssertEqual(pane.keyField.stringValue, LicenseScript.validKey)
     }
 
-    func testThePaneShowsAKeyPickedOffTheClipboardWhenSettingsReopens() {
+    func testThePaneShowsAKeyPickedOffTheClipboardOnceItIsOnScreen() {
         let pane = LicenseSettingsPane(model: harness.makeModel())
         harness.clipboard.copy(LicenseScript.validKey)
 
+        // Settings reloads every pane when it opens; this one is not showing.
         pane.reloadFromSettings()
+
+        XCTAssertEqual(harness.clipboard.readCount, 0, "a pane that is not on screen must not read the clipboard")
+        XCTAssertEqual(pane.keyField.stringValue, "")
+
+        // Choosing the tab puts the pane in the window.
+        let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(pane)
 
         XCTAssertEqual(pane.keyField.stringValue, LicenseScript.validKey)
     }
