@@ -16,6 +16,8 @@ final class WorkspaceLiveTests: XCTestCase {
     private static let windowWaitLimit: TimeInterval = 10
     private static let pollInterval: TimeInterval = 0.1
     private static let documentNames = ["Zones workspace A.txt", "Zones workspace B.txt"]
+    private static let tempDirectoryPrefix = "zones_workspace_live_"
+    private static let assignmentsFileName = "workspace_live_assignments.json"
     private static let columns = 2
 
     /// The session key that says the screen is locked. While it is, every
@@ -23,7 +25,7 @@ final class WorkspaceLiveTests: XCTestCase {
     /// windows, so no window can be found or moved.
     private static let screenLockedKey = "CGSSessionScreenIsLocked"
 
-    private var documentURLs: [URL] = []
+    private var ownedTemporaryDirectory: URL?
 
     /// The TextEdit this test opened, and so may quit. A TextEdit the user
     /// already had open is never touched.
@@ -31,8 +33,47 @@ final class WorkspaceLiveTests: XCTestCase {
 
     override func tearDown() {
         openedTextEdit?.terminate()
-        documentURLs.forEach { try? FileManager.default.removeItem(at: $0) }
+        removeOwnedTemporaryDirectory()
         super.tearDown()
+    }
+
+    func testTemporaryDocumentsUseAUniqueOwnedDirectoryAndCleanupRemovesOnlyIt() throws {
+        let sharedTemp = FileManager.default.temporaryDirectory.standardizedFileURL
+        let siblingFile = sharedTemp.appendingPathComponent("zones_sibling_\(UUID().uuidString).txt")
+        try Data().write(to: siblingFile)
+
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: siblingFile)
+        }
+
+        let firstURLs = try createTemporaryDocuments()
+        let firstDirectory = try XCTUnwrap(firstURLs.first?.deletingLastPathComponent().standardizedFileURL)
+
+        XCTAssertEqual(firstURLs.count, Self.documentNames.count)
+        XCTAssertNotEqual(firstDirectory, sharedTemp, "documents must live inside a test-owned directory")
+        XCTAssertEqual(firstDirectory.deletingLastPathComponent().standardizedFileURL, sharedTemp)
+
+        for url in firstURLs {
+            XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, firstDirectory)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        }
+
+        let secondSuite = WorkspaceLiveTests()
+        let secondURLs = try secondSuite.createTemporaryDocuments()
+        let secondDirectory = try XCTUnwrap(secondURLs.first?.deletingLastPathComponent().standardizedFileURL)
+
+        XCTAssertNotEqual(firstDirectory, secondDirectory, "each test run must get its own directory")
+
+        secondSuite.removeOwnedTemporaryDirectory()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: siblingFile.path))
+
+        removeOwnedTemporaryDirectory()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: siblingFile.path))
     }
 
     func testRestoringMovesRealWindowsIntoTheirZonesInUnder300ms() throws {
@@ -61,11 +102,12 @@ final class WorkspaceLiveTests: XCTestCase {
 
         try openTwoDocuments()
 
+        let assignmentsURL = try makeOwnedTemporaryDirectory()
+            .appendingPathComponent(Self.assignmentsFileName)
         let activator = WorkspaceActivator(
             layouts: layouts,
             settings: Settings(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter()),
-            assignmentStore: ZoneAssignmentStore(fileURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent("workspace_live_\(UUID().uuidString).json"))
+            assignmentStore: ZoneAssignmentStore(fileURL: assignmentsURL)
         )
 
         let start = Date()
@@ -81,17 +123,56 @@ final class WorkspaceLiveTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// Creates the two empty TextEdit documents inside this test's unique
+    /// temporary directory.
+    ///
+    /// - Returns: The created document URLs.
+    /// - Throws: When the directory or either document cannot be created.
+    func createTemporaryDocuments() throws -> [URL] {
+        let folder = try makeOwnedTemporaryDirectory()
+        let urls = Self.documentNames.map { folder.appendingPathComponent($0) }
+
+        for url in urls {
+            try Data().write(to: url)
+        }
+
+        return urls
+    }
+
+    /// Creates a unique temporary directory owned by this test once and keeps
+    /// it for removal in `tearDown()`.
+    ///
+    /// - Returns: The owned directory URL.
+    /// - Throws: When the directory cannot be created.
+    private func makeOwnedTemporaryDirectory() throws -> URL {
+        if let existing = ownedTemporaryDirectory {
+            return existing
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(Self.tempDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        ownedTemporaryDirectory = directory
+
+        return directory
+    }
+
+    /// Removes only the unique temporary directory created for this test.
+    func removeOwnedTemporaryDirectory() {
+        guard let directory = ownedTemporaryDirectory else {
+            return
+        }
+
+        try? FileManager.default.removeItem(at: directory)
+        ownedTemporaryDirectory = nil
+    }
+
     /// Writes two text files and opens them in TextEdit, waiting until both
     /// windows are listed.
     ///
     /// - Throws: When the files cannot be written or the windows do not appear.
     private func openTwoDocuments() throws {
-        let folder = FileManager.default.temporaryDirectory
-        documentURLs = Self.documentNames.map { folder.appendingPathComponent($0) }
-
-        for url in documentURLs {
-            try Data().write(to: url)
-        }
+        let documentURLs = try createTemporaryDocuments()
 
         let appURL = try XCTUnwrap(NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.textEdit))
         let opened = expectation(description: "TextEdit opened the documents")

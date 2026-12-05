@@ -68,8 +68,19 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
 
     // MARK: - Actions
 
+    /// Resets every action shortcut to its default and releases those chords
+    /// from any saved workspace holding them.
     @objc private func restoreDefaults() {
         settings.update { $0.shortcuts = .defaults }
+
+        for action in ZoneShortcutAction.allCases {
+            let combo = ZoneShortcuts.defaults[action]
+
+            if !combo.isEmpty {
+                releaseFromWorkspaces(combo)
+            }
+        }
+
         reloadFromSettings()
     }
 

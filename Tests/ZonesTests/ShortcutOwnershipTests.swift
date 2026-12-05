@@ -83,6 +83,28 @@ final class ShortcutOwnershipTests: XCTestCase {
         XCTAssertEqual(settings.current.shortcuts, .defaults)
     }
 
+    func testRestoringDefaultShortcutsReleasesThoseChordsFromWorkspaces() throws {
+        let reading = WorkspaceProfile(name: "Reading", displayLayouts: [], placements: [])
+        workspaces.save(reading)
+        set(Self.controlOptionE, on: reading)
+
+        let controller = SettingsWindowController(settings: settings, workspaces: workspaces)
+        try record(ZoneShortcuts.defaults[.nextZone], in: workspaceRecorder(for: coding.id, in: controller))
+        try record(ZoneShortcuts.defaults[.openEditor], in: workspaceRecorder(for: writing.id, in: controller))
+
+        let shortcutsPane = try XCTUnwrap(controller.panes.compactMap { $0 as? ShortcutsSettingsPane }.first)
+        let button = shortcutsPane.restoreDefaultsButton
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
+
+        XCTAssertEqual(settings.current.shortcuts, .defaults)
+        XCTAssertEqual(workspaces.profile(id: coding.id)?.shortcut, .empty,
+                       "restoring defaults must release conflicting workspace shortcuts")
+        XCTAssertEqual(workspaces.profile(id: writing.id)?.shortcut, .empty,
+                       "restoring defaults must release conflicting workspace shortcuts")
+        XCTAssertEqual(workspaces.profile(id: reading.id)?.shortcut, Self.controlOptionE,
+                       "non-default workspace shortcuts must stay intact")
+    }
+
     // MARK: - Helpers
 
     /// Gives a saved workspace a shortcut.

@@ -72,6 +72,8 @@ public struct WorkspaceAppLauncher: AppLauncher {
 /// A class because the controller keeps one and tests replace its seams.
 public final class WorkspaceActivator {
     private static let logCategory = "Workspace"
+    private static let initialGeneration = 0
+    private static let generationStep = 1
 
     /// Where a placement's window goes.
     private struct Target {
@@ -97,6 +99,7 @@ public final class WorkspaceActivator {
     private let assignmentStore: ZoneAssignmentStore
     private let windowProvider: WindowProvider
     private let launcher: AppLauncher
+    private var activationGeneration = WorkspaceActivator.initialGeneration
 
     /// The attached displays.
     public var displaysProvider: () -> [ScreenGeometry] = ScreenGeometry.attached
@@ -116,6 +119,12 @@ public final class WorkspaceActivator {
     /// its window appears, so whatever else places launched apps can leave
     /// that one alone.
     public var willPlaceLaunchedApp: (String) -> Void = { _ in }
+
+    /// Reports whether an app with the given bundle identifier is already
+    /// running, even when it has no window listed on screen.
+    public var isAppRunning: (String) -> Bool = { bundleIdentifier in
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
+    }
 
     /// An activator working on the given stores.
     ///
@@ -178,6 +187,8 @@ public final class WorkspaceActivator {
     /// - Returns: What happened to each placement.
     @discardableResult
     public func activate(_ profile: WorkspaceProfile) -> WorkspaceActivation {
+        activationGeneration &+= Self.generationStep
+        let generation = activationGeneration
         let displays = displaysProvider()
         let layoutIDs = Dictionary(profile.displayLayouts.map { ($0.display, $0.layoutID) }) { first, _ in first }
         let windows = openWindows()
@@ -209,7 +220,8 @@ public final class WorkspaceActivator {
                 continue
             }
 
-            if shouldLaunch(placement, of: profile, appsWithWindows: appsWithWindows), launch(placement, at: target) {
+            if shouldLaunch(placement, of: profile, appsWithWindows: appsWithWindows),
+               launch(placement, at: target, generation: generation) {
                 appsWithWindows.insert(placement.matcher.bundleIdentifier)
                 activation.launching.append(placement)
             } else {
@@ -323,19 +335,29 @@ public final class WorkspaceActivator {
     }
 
     /// Opens a placement's app; its first window goes to the target once it
-    /// appears.
+    /// appears, unless a newer `activate(_:)` call has superseded it.
     ///
     /// - Parameters:
     ///   - placement: The placement.
     ///   - target: Where its window goes.
+    ///   - generation: The activation generation that requested the launch.
     /// - Returns: false when the app is not installed.
-    private func launch(_ placement: ProfilePlacement, at target: Target) -> Bool {
+    private func launch(_ placement: ProfilePlacement, at target: Target, generation: Int) -> Bool {
         let bundleIdentifier = placement.matcher.bundleIdentifier
+        let wasRunning = isAppRunning(bundleIdentifier)
+
         let isLaunching = launcher.launch(bundleIdentifier: bundleIdentifier) { [weak self] element in
-            self?.placeLaunchedWindow(element, for: placement, at: target)
+            guard let self, self.activationGeneration == generation else {
+                return
+            }
+
+            self.placeLaunchedWindow(element, for: placement, at: target)
         }
 
-        if isLaunching {
+        // An already-running app (hidden, minimised, or on another Space) posts
+        // no `didLaunchApplicationNotification`, so telling the restorer to
+        // skip the next launch would linger until a later real launch.
+        if isLaunching && !wasRunning {
             willPlaceLaunchedApp(bundleIdentifier)
         }
 

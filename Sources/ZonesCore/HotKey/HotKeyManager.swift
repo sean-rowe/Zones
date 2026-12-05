@@ -80,6 +80,13 @@ public final class HotKeyManager {
     public var isFullScreenProvider: (AXUIElement) -> Bool = { AccessibilityElement($0).isFullScreen }
     public var layoutProvider: ((DisplayIdentity) -> ZoneLayout?)?
 
+    /// Seam: zone memory updated after each successful keyboard snap.
+    public var assignmentStore: ZoneAssignmentStore?
+
+    /// Seam: resolves a snapped window element to its title-resolved listing so
+    /// zone memory can record the assignment.
+    public var windowInfoProvider: ((AXUIElement) -> WindowInfo?)?
+
     /// Restores the workspace a key press is the shortcut of, returning
     /// whether there was one. Asked after the action shortcuts and before
     /// the zone number keys.
@@ -235,6 +242,8 @@ public final class HotKeyManager {
         guard let zoneFrame = zoneFrame(at: index, on: target.display, layout: target.layout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
+        rememberZone(of: target.window, on: target.display, layout: target.layout,
+                     zoneIndex: index, snappedRect: zoneFrame)
 
         return true
     }
@@ -263,6 +272,8 @@ public final class HotKeyManager {
         guard let zoneFrame = zoneFrame(at: nextIndex, on: target.display, layout: target.layout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
+        rememberZone(of: target.window, on: target.display, layout: target.layout,
+                     zoneIndex: nextIndex, snappedRect: zoneFrame)
 
         return true
     }
@@ -298,6 +309,8 @@ public final class HotKeyManager {
         guard let zoneFrame = zoneFrame(at: clampedIndex, on: targetDisplay, layout: targetLayout) else { return false }
 
         snapper.snap(element: target.window, to: zoneFrame)
+        rememberZone(of: target.window, on: targetDisplay, layout: targetLayout,
+                     zoneIndex: clampedIndex, snappedRect: zoneFrame)
 
         return true
     }
@@ -431,6 +444,53 @@ public final class HotKeyManager {
         guard frames.indices.contains(index) else { return nil }
 
         return frames[index]
+    }
+
+    /// Looks up a window element's title-resolved listing by its Core Graphics
+    /// window ID.
+    ///
+    /// - Parameters:
+    ///   - element: The Accessibility element of the snapped window.
+    ///   - windowProvider: Supplies open windows with resolved titles.
+    ///   - windowID: Reads the Core Graphics window ID of an element.
+    /// - Returns: The matching window listing, or nil when unknown or unlisted.
+    static func resolveWindowInfo(
+        for element: AXUIElement,
+        using windowProvider: WindowProvider,
+        windowID: (AXUIElement) -> CGWindowID? = { WindowMatcher().cgWindowID(for: $0) }
+    ) -> WindowInfo? {
+        guard let id = windowID(element) else {
+            return nil
+        }
+
+        return windowProvider.listWindowsResolvingTitles().first { $0.windowID == id }
+    }
+
+    /// Records which zone a keyboard-snapped window was placed in.
+    ///
+    /// - Parameters:
+    ///   - element: The snapped window's Accessibility element.
+    ///   - display: The display the zone belongs to.
+    ///   - layout: The layout holding the zone.
+    ///   - zoneIndex: Zero-based index of the zone.
+    ///   - snappedRect: The zone frame in CG screen coordinates.
+    private func rememberZone(of element: AXUIElement,
+                              on display: ScreenGeometry,
+                              layout: ZoneLayout,
+                              zoneIndex: Int,
+                              snappedRect: CGRect) {
+        guard let assignmentStore, let window = windowInfoProvider?(element) else {
+            return
+        }
+
+        assignmentStore.assign(
+            window: window,
+            display: display.identity,
+            layoutID: layout.id,
+            zoneIndex: zoneIndex,
+            zoneIndices: [zoneIndex],
+            snappedRect: snappedRect
+        )
     }
 
     /// Every zone of a layout resolved on a display, in CG screen coordinates.

@@ -28,6 +28,7 @@ final class WorkspaceProfileTests: XCTestCase {
     private var windows: [WindowInfo] = []
     private var resolvedTitles: [CGWindowID: String] = [:]
     private var launchable: Set<String> = []
+    private var runningApps: Set<String> = []
     private var launchedAppsShowAWindow = false
     private var launched: [String] = []
     private var moved: [String] = []
@@ -47,6 +48,7 @@ final class WorkspaceProfileTests: XCTestCase {
         windows = []
         resolvedTitles = [:]
         launchable = []
+        runningApps = []
         launchedAppsShowAWindow = false
         launched = []
         moved = []
@@ -332,6 +334,72 @@ final class WorkspaceProfileTests: XCTestCase {
         XCTAssertTrue(announced.isEmpty)
     }
 
+    func testOpeningAnAlreadyRunningAppWithNoVisibleWindowsIsNotAnnounced() {
+        launchable = [Self.notes]
+        runningApps = [Self.notes]
+        var profile = makeProfile(placing: [Self.notes])
+        profile.launchesMissingApps = true
+        var announced: [String] = []
+        let activator = makeActivator()
+        activator.willPlaceLaunchedApp = { announced.append($0) }
+
+        let activation = activator.activate(profile)
+
+        XCTAssertEqual(launched, [Self.notes])
+        XCTAssertEqual(activation.launching, profile.placements)
+        XCTAssertTrue(announced.isEmpty, "an already-running app emits no didLaunchApplication notification")
+    }
+
+    func testALaterActivationCancelsPendingWindowPlacementFromAnEarlierOne() {
+        let launcher = DeferredLauncher(installed: [Self.notes])
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        let appeared = WindowInfo(windowID: 99, ownerPID: 1, ownerName: Self.notes, windowTitle: nil, bounds: .zero,
+                                  bundleIdentifier: Self.notes, layer: 0, isOnScreen: true)
+        var snappedFrames: [CGRect] = []
+        let activator = WorkspaceActivator(
+            layouts: layouts,
+            settings: settings,
+            assignmentStore: assignments,
+            windowProvider: FixedWindows(windows: []),
+            launcher: launcher
+        )
+        activator.displaysProvider = { [Self.display] }
+        activator.isAppRunning = { _ in false }
+        activator.listedWindow = { _ in appeared }
+        activator.snapLaunchedWindow = { _, frame in snappedFrames.append(frame) }
+
+        let first = WorkspaceProfile(
+            name: "First",
+            launchesMissingApps: true,
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: [ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.notes),
+                                          display: Self.display.identity, zoneIndices: [0])]
+        )
+        let second = WorkspaceProfile(
+            name: "Second",
+            launchesMissingApps: true,
+            displayLayouts: [ProfileDisplayLayout(display: Self.display.identity, layoutID: layout.id)],
+            placements: [ProfilePlacement(matcher: AppMatcher(bundleIdentifier: Self.notes),
+                                          display: Self.display.identity, zoneIndices: [2])]
+        )
+
+        activator.activate(first)
+        activator.activate(second)
+
+        XCTAssertEqual(launcher.pending.count, 2)
+
+        let standIn = AXUIElementCreateApplication(getpid())
+        launcher.pending[0](standIn)
+
+        XCTAssertTrue(snappedFrames.isEmpty, "stale launch callback must not move a window after a later activate")
+        XCTAssertNil(rememberedZones(of: appeared, in: assignments))
+
+        launcher.pending[1](standIn)
+
+        XCTAssertEqual(snappedFrames.count, 1)
+        XCTAssertEqual(rememberedZones(of: appeared, in: assignments), [2])
+    }
+
     // MARK: - Displays sharing an identity
 
     func testSavingWithTwoDisplaysSharingAnIdentityKeepsOne() {
@@ -500,6 +568,7 @@ final class WorkspaceProfileTests: XCTestCase {
             }
         )
         activator.displaysProvider = { [Self.display] }
+        activator.isAppRunning = { [unowned self] in self.runningApps.contains($0) }
         activator.snapWindow = { [unowned self] window, _ in
             guard self.snapsSucceed else {
                 return false
@@ -611,6 +680,36 @@ private struct ScriptedLauncher: AppLauncher {
         if showsAWindow {
             place(AXUIElementCreateApplication(getpid()))
         }
+
+        return true
+    }
+}
+
+/// A launcher that holds each launch's window callback so a test can fire it
+/// out of order or after another activation.
+private final class DeferredLauncher: AppLauncher {
+    let installed: Set<String>
+    var pending: [(AXUIElement) -> Void] = []
+
+    /// Creates a deferred launcher for the given installed bundle identifiers.
+    ///
+    /// - Parameter installed: Bundle identifiers this launcher accepts.
+    init(installed: Set<String>) {
+        self.installed = installed
+    }
+
+    /// Stores the callback for the test to trigger later.
+    ///
+    /// - Parameters:
+    ///   - bundleIdentifier: The app to open.
+    ///   - place: Callback retained in `pending`.
+    /// - Returns: Whether the app is installed.
+    func launch(bundleIdentifier: String, then place: @escaping (AXUIElement) -> Void) -> Bool {
+        guard installed.contains(bundleIdentifier) else {
+            return false
+        }
+
+        pending.append(place)
 
         return true
     }

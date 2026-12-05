@@ -142,6 +142,13 @@ public final class ZonesController {
         hotKeyManager.workspaceShortcutHandler = { [weak self] event in
             self?.restoreWorkspace(forShortcut: event) ?? false
         }
+
+        let windowProvider = WindowListProvider()
+        hotKeyManager.assignmentStore = assignmentStore
+
+        hotKeyManager.windowInfoProvider = { element in
+            HotKeyManager.resolveWindowInfo(for: element, using: windowProvider)
+        }
     }
 
     /// Points every part that reads the settings at this controller's store,
