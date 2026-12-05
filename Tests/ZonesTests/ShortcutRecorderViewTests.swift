@@ -109,6 +109,131 @@ final class ShortcutRecorderViewTests: XCTestCase {
         XCTAssertEqual(suspensions, [true], "the tap stays suspended until a chord, Escape or Delete")
     }
 
+    func testShiftOnlyNonFunctionChordsAreRejectedAndRecordingContinues() throws {
+        recorder.startRecording()
+
+        for keyCode in [kVK_ANSI_E, kVK_ANSI_1, kVK_RightArrow] {
+            recorder.handleKeyDown(try keyDown(keyCode, .shift))
+        }
+
+        recorder.handleKeyDown(try keyDown(kVK_ANSI_E))
+
+        XCTAssertTrue(recordedCombos.isEmpty)
+        XCTAssertTrue(warnings.isEmpty)
+        XCTAssertTrue(recorder.isRecording)
+        XCTAssertEqual(suspensions, [true])
+    }
+
+    func testFunctionKeysAreAcceptedBareAndWithShift() throws {
+        let sampleKeyCodes = [kVK_F1, kVK_F12, kVK_F20]
+
+        for keyCode in sampleKeyCodes {
+            for modifiers: NSEvent.ModifierFlags in [[], .shift] {
+                recordedCombos = []
+                suspensions = []
+                recorder.startRecording()
+                recorder.handleKeyDown(try keyDown(keyCode, modifiers))
+
+                let expected = KeyCombo(keyCode: UInt16(keyCode), modifierFlags: modifiers.rawValue)
+                XCTAssertEqual(recorder.keyCombo, expected)
+                XCTAssertEqual(recordedCombos, [expected])
+                XCTAssertFalse(recorder.isRecording)
+                XCTAssertEqual(suspensions, [true, false])
+            }
+        }
+    }
+
+    func testWindowResignKeyAndReentrantKeysDuringShadowedConfirmationDoNotInterruptRecording() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [],
+                              backing: .buffered,
+                              defer: true)
+        window.contentView?.addSubview(recorder)
+
+        let secondKey = try keyDown(kVK_ANSI_2, .command)
+        var wasRecordingDuringConfirm = false
+        var suspensionsDuringConfirm: [Bool] = []
+        var sentReentrantKey = false
+
+        recorder.confirmShadowedChord = { [weak self] _, warning in
+            guard let self else {
+                return false
+            }
+
+            self.warnings.append(warning)
+
+            if !sentReentrantKey {
+                sentReentrantKey = true
+                NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+                _ = self.recorder.resignFirstResponder()
+                self.recorder.handleKeyDown(secondKey)
+                wasRecordingDuringConfirm = self.recorder.isRecording
+                suspensionsDuringConfirm = self.suspensions
+            }
+
+            return true
+        }
+
+        recorder.startRecording()
+        recorder.handleKeyDown(try keyDown(kVK_ANSI_1, .command))
+
+        let commandOne = KeyCombo(keyCode: UInt16(kVK_ANSI_1), modifierFlags: NSEvent.ModifierFlags.command.rawValue)
+        XCTAssertTrue(wasRecordingDuringConfirm, "confirming an alert must not drop recording mid-prompt")
+        XCTAssertEqual(suspensionsDuringConfirm, [true], "hot key tap must stay suspended while confirming")
+        XCTAssertEqual(warnings.count, 1, "re-entrant key presses during confirmation must be ignored")
+        XCTAssertEqual(recordedCombos, [commandOne])
+        XCTAssertEqual(recorder.keyCombo, commandOne)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(suspensions, [true, false])
+    }
+
+    func testDecliningShadowedChordAfterResignKeyKeepsShortcutAndResumesTapOnce() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [],
+                              backing: .buffered,
+                              defer: true)
+        window.contentView?.addSubview(recorder)
+
+        let existing = KeyCombo(keyCode: UInt16(kVK_ANSI_2), modifierFlags: NSEvent.ModifierFlags.control.rawValue)
+        recorder.keyCombo = existing
+
+        var wasRecordingDuringConfirm = false
+
+        recorder.confirmShadowedChord = { [weak self] _, _ in
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+            wasRecordingDuringConfirm = self?.recorder.isRecording ?? false
+
+            return false
+        }
+
+        recorder.startRecording()
+        recorder.handleKeyDown(try keyDown(kVK_ANSI_1, .command))
+
+        XCTAssertTrue(wasRecordingDuringConfirm)
+        XCTAssertEqual(recorder.keyCombo, existing)
+        XCTAssertTrue(recordedCombos.isEmpty)
+        XCTAssertFalse(recorder.isRecording)
+        XCTAssertEqual(suspensions, [true, false])
+    }
+
+    func testStoppingRecordingDuringConfirmationCancelsSavingTheChord() throws {
+        let existing = KeyCombo(keyCode: UInt16(kVK_ANSI_2), modifierFlags: NSEvent.ModifierFlags.control.rawValue)
+        recorder.keyCombo = existing
+
+        recorder.confirmShadowedChord = { [weak self] _, _ in
+            self?.recorder.stopRecording()
+
+            return true
+        }
+
+        recorder.startRecording()
+        recorder.handleKeyDown(try keyDown(kVK_ANSI_1, .command))
+
+        XCTAssertEqual(recorder.keyCombo, existing)
+        XCTAssertTrue(recordedCombos.isEmpty)
+        XCTAssertEqual(suspensions, [true, false])
+    }
+
     func testEscapeCancelsAndKeepsTheShortcut() throws {
         let existing = KeyCombo(keyCode: UInt16(kVK_ANSI_2), modifierFlags: NSEvent.ModifierFlags.control.rawValue)
         recorder.keyCombo = existing

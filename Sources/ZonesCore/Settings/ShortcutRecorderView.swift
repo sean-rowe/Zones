@@ -55,6 +55,9 @@ public final class ShortcutRecorderView: NSView {
 
     /// Whether the field is waiting for a chord.
     public private(set) var isRecording = false
+
+    /// Whether a shadowed-chord confirmation prompt is open.
+    private var isConfirming = false
     private var localMonitor: Any?
     private var windowObserver: NSObjectProtocol?
 
@@ -190,7 +193,9 @@ public final class ShortcutRecorderView: NSView {
     ///
     /// - Returns: What AppKit decides about giving up focus.
     public override func resignFirstResponder() -> Bool {
-        stopRecording()
+        if !isConfirming {
+            stopRecording()
+        }
 
         return super.resignFirstResponder()
     }
@@ -205,12 +210,17 @@ public final class ShortcutRecorderView: NSView {
 
     /// Act on a key press made while recording.
     ///
-    /// Escape cancels, Delete clears the shortcut, a key with no modifier is
-    /// ignored (a bare key would swallow ordinary typing system-wide), and
-    /// anything else becomes the new shortcut.
+    /// Escape cancels, Delete clears the shortcut, bare keys and Shift-only
+    /// chords are ignored on non-function keys (they would swallow ordinary
+    /// typing system-wide), and anything else becomes the new shortcut.
+    /// Function keys F1 through F20 may stand alone or with Shift.
     ///
     /// - Parameter event: The key press.
     public func handleKeyDown(_ event: NSEvent) {
+        guard isRecording, !isConfirming else {
+            return
+        }
+
         if event.keyCode == Self.cancelKeyCode {
             stopRecording()
 
@@ -224,22 +234,47 @@ public final class ShortcutRecorderView: NSView {
         }
 
         let modifiers = event.modifierFlags.intersection(KeyCombo.chordModifiers)
+        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: modifiers.rawValue)
 
-        guard !modifiers.isEmpty else {
+        guard combo.isValidShortcut else {
             return
         }
 
-        let combo = KeyCombo(keyCode: event.keyCode, modifierFlags: modifiers.rawValue)
-
         if let warning = KeyCombo.shadowingWarning(for: combo),
-           let confirm = confirmShadowedChord,
-           !confirm(combo, warning) {
-            stopRecording()
+           let confirm = confirmShadowedChord {
+            confirmAndFinish(combo, warning: warning, using: confirm)
 
             return
         }
 
         record(combo)
+    }
+
+    /// Asks whether to take a shadowed chord after detaching the recorder's
+    /// own observers, so a modal prompt becoming key cannot interrupt the
+    /// recording mid-dialog, then applies the decision once.
+    ///
+    /// - Parameters:
+    ///   - combo: The shadowed chord to ask about.
+    ///   - warning: What the chord is commonly used for.
+    ///   - confirm: The handler returning true to accept the chord.
+    private func confirmAndFinish(_ combo: KeyCombo,
+                                  warning: String,
+                                  using confirm: (KeyCombo, String) -> Bool) {
+        removeObservers()
+        isConfirming = true
+        let accepted = confirm(combo, warning)
+        isConfirming = false
+
+        guard isRecording else {
+            return
+        }
+
+        if accepted {
+            record(combo)
+        } else {
+            stopRecording()
+        }
     }
 
     /// Take a key press for the recorder and keep it from the rest of the app.

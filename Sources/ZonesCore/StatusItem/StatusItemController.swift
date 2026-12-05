@@ -211,6 +211,7 @@ public final class StatusItemController {
         let editorShortcut = actions.editorShortcut()
         let edit = actionItem("Edit Layout…", #selector(openEditor), key: editorShortcut.menuKeyEquivalent ?? "")
         edit.keyEquivalentModifierMask = editorShortcut.menuKeyEquivalentModifiers
+        edit.allowsAutomaticKeyEquivalentMirroring = false
 
         let quit = NSMenuItem(title: "Quit Zones", action: #selector(NSApplication.terminate(_:)),
                               keyEquivalent: Self.quitKeyEquivalent)

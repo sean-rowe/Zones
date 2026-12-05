@@ -99,22 +99,26 @@ public struct ZoneShortcuts: Codable, Equatable, Sendable {
     }
 
     /// Decodes the stored table, filling any action it lacks from the
-    /// defaults and skipping keys this version does not know.
+    /// defaults, applying stored entries through `assign(_:to:)` so stored
+    /// chords displace seeded defaults and duplicates, turning invalid stored
+    /// chords into `.empty`, and skipping keys this version does not know.
     ///
     /// - Parameter decoder: The decoder holding the stored shortcuts.
     /// - Throws: `DecodingError` when the stored value is not a table of
     ///   shortcuts.
     public init(from decoder: Decoder) throws {
         let stored = try decoder.singleValueContainer().decode([String: KeyCombo].self)
-        var byAction = Self.defaults.byAction
+        var shortcuts = Self.defaults
 
-        for (key, combo) in stored {
-            if let action = ZoneShortcutAction(rawValue: key) {
-                byAction[action] = combo
+        for action in ZoneShortcutAction.allCases {
+            guard let combo = stored[action.rawValue] else {
+                continue
             }
+
+            shortcuts.assign(combo.isValidShortcut ? combo : .empty, to: action)
         }
 
-        self.byAction = byAction
+        self = shortcuts
     }
 
     /// Encodes the table keyed by each action's raw value.

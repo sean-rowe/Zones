@@ -136,6 +136,17 @@ final class StatusItemControllerTests: XCTestCase {
         XCTAssertEqual(edit.keyEquivalent, "")
     }
 
+    func testEditLayoutDisablesAutomaticKeyEquivalentMirroring() throws {
+        editorShortcut = KeyCombo(keyCode: UInt16(kVK_RightArrow),
+                                  modifierFlags: NSEvent.ModifierFlags([.control, .option]).rawValue)
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let edit = try XCTUnwrap(controller.menu.items.first { $0.title.hasPrefix("Edit Layout") })
+
+        XCTAssertFalse(edit.allowsAutomaticKeyEquivalentMirroring)
+    }
+
     func testAPlainClickOpensTheEditorAndASecondaryClickTheMenu() {
         let controller = makeController()
         var menus = 0

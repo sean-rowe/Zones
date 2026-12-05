@@ -171,6 +171,54 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertEqual(loaded[.openEditor], ZoneShortcuts.defaults[.openEditor])
     }
 
+    func testDecodingStoredChordDisplacesMissingActionsDefault() throws {
+        let openEditorDefault = ZoneShortcuts.defaults[.openEditor]
+        let storedLater = try JSONEncoder().encode([ZoneShortcutAction.nextZone.rawValue: openEditorDefault])
+        let loadedLater = try JSONDecoder().decode(ZoneShortcuts.self, from: storedLater)
+
+        XCTAssertEqual(loadedLater[.nextZone], openEditorDefault)
+        XCTAssertEqual(loadedLater[.openEditor], .empty, "stored chord must displace the seeded default")
+
+        let nextZoneDefault = ZoneShortcuts.defaults[.nextZone]
+        let storedEarlier = try JSONEncoder().encode([ZoneShortcutAction.openEditor.rawValue: nextZoneDefault])
+        let loadedEarlier = try JSONDecoder().decode(ZoneShortcuts.self, from: storedEarlier)
+
+        XCTAssertEqual(loadedEarlier[.openEditor], nextZoneDefault)
+        XCTAssertEqual(loadedEarlier[.nextZone], .empty, "stored chord must displace the seeded default")
+    }
+
+    func testDecodingDuplicateStoredChordsKeepsOnlyTheLaterAction() throws {
+        let stored = try JSONEncoder().encode([
+            ZoneShortcutAction.openEditor.rawValue: Self.controlOptionE,
+            ZoneShortcutAction.nextZone.rawValue: Self.controlOptionE,
+        ])
+        let loaded = try JSONDecoder().decode(ZoneShortcuts.self, from: stored)
+
+        XCTAssertEqual(loaded[.openEditor], .empty)
+        XCTAssertEqual(loaded[.nextZone], Self.controlOptionE)
+    }
+
+    func testDecodingInvalidStoredChordsTurnsThemIntoEmpty() throws {
+        let bareLetter = KeyCombo(keyCode: UInt16(kVK_ANSI_E), modifierFlags: 0)
+        let shiftOnlyLetter = KeyCombo(keyCode: UInt16(kVK_ANSI_E),
+                                       modifierFlags: NSEvent.ModifierFlags.shift.rawValue)
+        let bareFunctionKey = KeyCombo(keyCode: UInt16(kVK_F5), modifierFlags: 0)
+        let shiftFunctionKey = KeyCombo(keyCode: UInt16(kVK_F6),
+                                        modifierFlags: NSEvent.ModifierFlags.shift.rawValue)
+        let stored = try JSONEncoder().encode([
+            ZoneShortcutAction.openEditor.rawValue: bareLetter,
+            ZoneShortcutAction.nextZone.rawValue: shiftOnlyLetter,
+            ZoneShortcutAction.previousZone.rawValue: bareFunctionKey,
+            ZoneShortcutAction.nextDisplay.rawValue: shiftFunctionKey,
+        ])
+        let loaded = try JSONDecoder().decode(ZoneShortcuts.self, from: stored)
+
+        XCTAssertEqual(loaded[.openEditor], .empty)
+        XCTAssertEqual(loaded[.nextZone], .empty)
+        XCTAssertEqual(loaded[.previousZone], bareFunctionKey)
+        XCTAssertEqual(loaded[.nextDisplay], shiftFunctionKey)
+    }
+
     func testAnActionLeftOutOfATableStaysClearedAfterSaving() throws {
         let shortcuts = ZoneShortcuts(byAction: [.nextZone: Self.controlOptionE])
 
