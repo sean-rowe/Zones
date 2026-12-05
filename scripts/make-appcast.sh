@@ -49,8 +49,21 @@ for dmg in "${DMGS[@]}"; do
     fi
 done
 
+# shellcheck source=release-keychain.sh
+source "$REPO_ROOT/scripts/release-keychain.sh"
+
+# Over SSH the login keychain, where Sparkle keeps its key, is locked: sign
+# with the key file Tack's setup-release-keychain.sh wrote, when there is one
+# (Zones and Tack share the key; see release-keychain.sh).
+SPARKLE_KEY_ARGS=()
+
+if [[ -r "$RELEASE_SPARKLE_KEY_FILE" ]]; then
+    SPARKLE_KEY_ARGS=(--ed-key-file "$RELEASE_SPARKLE_KEY_FILE")
+fi
+
 echo "==> signing appcast for: ${DMGS[*]}"
 "$GENERATE_APPCAST" build \
+    "${SPARKLE_KEY_ARGS[@]+"${SPARKLE_KEY_ARGS[@]}"}" \
     --download-url-prefix "$DOWNLOAD_PREFIX" \
     -o appcast.xml
 

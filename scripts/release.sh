@@ -5,6 +5,10 @@
 #   ./scripts/release.sh --version 1.0.0
 #
 # Stages: doctor gate → release build → disk image → notarize + staple.
+# Over SSH this needs the release keychain that Tack's
+# scripts/setup-release-keychain.sh (sean-rowe/Tack) sets up once at the Mac,
+# logged in. Zones shares it with Tack (see release-keychain.sh), so once Tack
+# can release over SSH, so can Zones.
 # The doctor runs first so every gap surfaces before any minutes-long build
 # or upload, not in the middle of one.
 #

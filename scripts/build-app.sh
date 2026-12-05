@@ -29,15 +29,27 @@ done
 # Monotonic build number from commit count; falls back to 1 outside a git checkout.
 BUILD_VERSION="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 
+# The release keychain, when set up, holds the Developer ID identity and is
+# the only keychain an SSH session can unlock (see release-keychain.sh).
+# shellcheck source=release-keychain.sh
+source "$REPO_ROOT/scripts/release-keychain.sh"
+
 # Auto-detect the best available identity. This matters beyond release builds:
 # macOS keys the Accessibility grant to the signature, so an ad-hoc signature
 # is revoked on every rebuild and re-prompts. A real certificate keeps the
 # grant stable across rebuilds.
+# An identity named with --sign is looked up wherever it lives; only an
+# auto-selected one comes from (and is signed from) the release keychain.
+SIGNING_KEYCHAIN_ARGS=()
+
 if [[ -z "$SIGN_IDENTITY" ]]; then
+    unlock_release_keychain
+    SIGNING_KEYCHAIN_ARGS=("${RELEASE_KEYCHAIN_ARGS[@]+"${RELEASE_KEYCHAIN_ARGS[@]}"}")
+
     for kind in "Developer ID Application" "Apple Development"; do
         # `|| true` matters: grep exits 1 when a certificate type is absent,
         # which under `set -e -o pipefail` would abort the whole script.
-        found="$(security find-identity -v -p codesigning 2>/dev/null \
+        found="$(security find-identity -v -p codesigning "${RELEASE_KEYCHAINS[@]+"${RELEASE_KEYCHAINS[@]}"}" 2>/dev/null \
             | grep "$kind" | head -1 | sed -E 's/.*"(.*)"/\1/' || true)"
         if [[ -n "$found" ]]; then
             SIGN_IDENTITY="$found"
@@ -116,7 +128,8 @@ fi
 
 # Hardened runtime is required for notarization.
 echo "==> codesign (identity: $SIGN_IDENTITY)"
-CODESIGN_ARGS=(--force --timestamp --options runtime --sign "$SIGN_IDENTITY")
+CODESIGN_ARGS=(--force --timestamp --options runtime --sign "$SIGN_IDENTITY"
+               "${SIGNING_KEYCHAIN_ARGS[@]+"${SIGNING_KEYCHAIN_ARGS[@]}"}")
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
     # Ad-hoc signatures cannot carry a secure timestamp.
     CODESIGN_ARGS=(--force --sign "-")
