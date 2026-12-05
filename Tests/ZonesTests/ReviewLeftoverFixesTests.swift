@@ -174,9 +174,9 @@ final class WindowRestorerNotificationCenterTests: XCTestCase {
         let restorer = makeRestorer(notificationCenter: privateCenter)
         var displayChangeCount = 0
 
-        // Handling a display change starts by asking for the screens, so
+        // Handling a display change starts by asking for the displays, so
         // this counts the changes handled without needing a real display.
-        restorer.screensProvider = {
+        restorer.displaysProvider = {
             displayChangeCount += 1
 
             return []
