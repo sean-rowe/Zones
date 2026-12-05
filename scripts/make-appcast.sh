@@ -8,8 +8,8 @@
 #
 # This script builds and signs the feed, and stops there. Publishing belongs
 # to the zones-web repository, which serves the site: hand it the artifacts as
-# a GitHub Release (the closing message prints the command) and its deploy
-# fetches them in, refusing to publish an incomplete set.
+# a GitLab release (publish-release.sh; the closing message says how) and its
+# deploy fetches them in, refusing to publish an incomplete set.
 #
 # They are served at, and these URLs are compiled into every shipped binary:
 #   https://zones.pinyridgelabs.com/appcast.xml
@@ -90,15 +90,8 @@ fi
 echo "    feed's newest item: $FEED_NEWEST"
 
 echo
-echo "built appcast.xml and build/ artifacts — publish them with:"
-
-RELEASE_ASSETS="appcast.xml build/Zones-*.dmg"
-DELTA_FILES=(build/*.delta)
-if (( ${#DELTA_FILES[@]} > 0 )); then
-    RELEASE_ASSETS="$RELEASE_ASSETS build/*.delta"
-fi
-
-echo "  gh release create v$NEWEST_VERSION $RELEASE_ASSETS \\"
-echo "      --repo sean-rowe/Zones --title \"$NEWEST_VERSION\""
+echo "built appcast.xml and build/ artifacts. Commit appcast.xml, push the tag"
+echo "v$NEWEST_VERSION to GitLab, then publish them with:"
+echo "  ./scripts/publish-release.sh --version $NEWEST_VERSION"
 echo
 echo "then deploy the site from the zones-web repository."
