@@ -231,28 +231,67 @@ public final class LayoutStore {
     ///
     /// The archive is a defaults value anyone can edit. Zone rects and
     /// indices are already repaired as they decode; what is left is
-    /// structure the store itself relies on: one layout per id, and
-    /// assignments that point at a layout. A second layout with the same id
-    /// could never be reached, saved over or deleted, and an assignment to a
-    /// missing layout already resolves to nothing.
+    /// structure the store itself relies on: zones with some area, layouts
+    /// with at least one zone, one layout per id, and assignments that point
+    /// at a layout. A zone with no area can never be hit or snapped to, a
+    /// layout with no zones leaves its display with nothing to snap to, a
+    /// second layout with the same id could never be reached, saved over or
+    /// deleted, and an assignment to a missing layout already resolves to
+    /// nothing.
     ///
     /// - Parameter archive: The archive as decoded.
-    /// - Returns: The archive with unreachable layouts and dangling assignments dropped.
+    /// - Returns: The archive with zero-area zones, empty and unreachable
+    ///   layouts and dangling assignments dropped.
     private static func validated(_ archive: LayoutArchive) -> LayoutArchive {
         var result = archive
         var seenIDs: Set<UUID> = []
-        result.layouts = archive.layouts.filter { seenIDs.insert($0.id).inserted }
+        let populated = archive.layouts.map(withoutDegenerateZones).filter { !$0.isEmpty }
+        result.layouts = populated.filter { seenIDs.insert($0.id).inserted }
         result.assignments = archive.assignments.filter { seenIDs.contains($0.value) }
 
-        let duplicateCount = archive.layouts.count - result.layouts.count
+        let degenerateCount = zoneCount(in: archive.layouts) - zoneCount(in: populated)
+        let emptyCount = archive.layouts.count - populated.count
+        let duplicateCount = populated.count - result.layouts.count
         let danglingCount = archive.assignments.count - result.assignments.count
 
-        if duplicateCount > 0 || danglingCount > 0 {
-            ZonesLog.error(logPrefix, "layout archive repaired: dropped \(duplicateCount) layouts with a "
+        if degenerateCount > 0 || emptyCount > 0 || duplicateCount > 0 || danglingCount > 0 {
+            ZonesLog.error(logPrefix, "layout archive repaired: dropped \(degenerateCount) zones with no "
+                           + "area, \(emptyCount) layouts with no zones, \(duplicateCount) layouts with a "
                            + "repeated id and \(danglingCount) assignments to missing layouts")
         }
 
         return result
+    }
+
+    /// A layout with its zero-area zones taken out.
+    ///
+    /// The survivors are renumbered by `replaceZones(_:)`, as they are on
+    /// every other change to a layout: the rest of the app looks zones up by
+    /// an index that equals array position, so leaving a hole where a zone
+    /// was dropped would make a number key or a remembered window miss.
+    ///
+    /// - Parameter layout: The layout as decoded.
+    /// - Returns: The layout with only the zones that occupy some area; the
+    ///   same value when every zone does.
+    private static func withoutDegenerateZones(_ layout: ZoneLayout) -> ZoneLayout {
+        let usable = layout.zones.filter { !$0.isDegenerate }
+
+        guard usable.count != layout.zones.count else {
+            return layout
+        }
+
+        var repaired = layout
+        repaired.replaceZones(usable)
+
+        return repaired
+    }
+
+    /// How many zones a set of layouts holds between them.
+    ///
+    /// - Parameter layouts: The layouts to count across.
+    /// - Returns: The total number of zones.
+    private static func zoneCount(in layouts: [ZoneLayout]) -> Int {
+        layouts.reduce(0) { $0 + $1.zones.count }
     }
 
     /// Write the archive back to storage.

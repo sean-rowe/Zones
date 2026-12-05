@@ -53,20 +53,26 @@ public final class WindowRestorer {
     ///   - layouts: the layouts assigned to displays.
     ///   - snapper: moves the windows.
     ///   - windowProvider: lists the windows on screen.
+    ///   - workspaceNotificationCenter: where application launches are announced.
+    ///   - notificationCenter: where settled display changes are announced.
+    ///     It has to be the centre the `DisplayObserver` in use posts to, or
+    ///     the restorer never hears that the displays changed.
     public init(
         assignmentStore: ZoneAssignmentStore = .shared,
         settings: Settings = .shared,
         layouts: LayoutStore = .shared,
         snapper: WindowSnapper = WindowSnapper(),
-        windowProvider: WindowProvider = WindowListProvider()
+        windowProvider: WindowProvider = WindowListProvider(),
+        workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        notificationCenter: NotificationCenter = DisplayObserver.shared.notificationCenter
     ) {
         self.assignmentStore = assignmentStore
         self.settings = settings
         self.layouts = layouts
         self.snapper = snapper
         self.windowProvider = windowProvider
-        self.workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
-        self.notificationCenter = .default
+        self.workspaceNotificationCenter = workspaceNotificationCenter
+        self.notificationCenter = notificationCenter
     }
 
     /// Removes the observers, which would otherwise outlive this object.

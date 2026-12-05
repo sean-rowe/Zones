@@ -45,6 +45,14 @@ public enum MoveToApplications {
     /// Tag on every log line this type writes.
     private static let logPrefix = "Zones"
 
+    /// The defaults key holding the bundle paths the user declined to move
+    /// from, as an array of strings.
+    static let declinedPathsKey = "com.pinyridgelabs.Zones.declinedMoveBundlePaths"
+
+    /// The extended attribute macOS puts on a download. An app that carries
+    /// it is the one macOS runs translocated.
+    static let quarantineAttribute = "com.apple.quarantine"
+
     /// Classify where the bundle is running from.
     ///
     /// - Parameter bundleURL: The bundle to classify; the running one by default.
@@ -88,6 +96,71 @@ public enum MoveToApplications {
         }
     }
 
+    /// Whether Zones should offer to move itself, given what the user has
+    /// already said.
+    ///
+    /// Every path under /Volumes/ counts as a disk image, but an app kept on
+    /// an external drive lives there for good. Its owner says "Not Now"
+    /// once; without this they were asked again on every launch.
+    ///
+    /// - Parameters:
+    ///   - bundleURL: The bundle to consider.
+    ///   - defaults: Where declined paths are remembered.
+    /// - Returns: Whether the bundle is an app in a place it should not
+    ///   stay and the user has not declined to move it from there.
+    public static func shouldOfferMove(from bundleURL: URL, defaults: UserDefaults) -> Bool {
+        guard shouldOfferMove(from: bundleURL) else {
+            return false
+        }
+
+        return !hasDeclinedMove(from: bundleURL, defaults: defaults)
+    }
+
+    /// Whether the user has already declined to move this bundle.
+    ///
+    /// - Parameters:
+    ///   - bundleURL: The bundle to look up.
+    ///   - defaults: Where declined paths are remembered.
+    /// - Returns: Whether this bundle's path is among the declined ones.
+    static func hasDeclinedMove(from bundleURL: URL, defaults: UserDefaults) -> Bool {
+        declinedPaths(in: defaults).contains(bundleURL.path)
+    }
+
+    /// Remember that the user declined to move this bundle, so they are not
+    /// asked again while it stays where it is.
+    ///
+    /// A translocated path is not remembered: macOS generates a new one on
+    /// every launch, so it would never match again and the list would only
+    /// grow. That case also needs the offer repeated, because the app stays
+    /// broken until it is moved.
+    ///
+    /// - Parameters:
+    ///   - bundleURL: The bundle the user chose to leave in place.
+    ///   - defaults: Where declined paths are remembered.
+    static func recordDeclinedMove(from bundleURL: URL, defaults: UserDefaults) {
+        guard location(of: bundleURL) != .translocated else {
+            return
+        }
+
+        var paths = declinedPaths(in: defaults)
+
+        guard !paths.contains(bundleURL.path) else {
+            return
+        }
+
+        paths.append(bundleURL.path)
+        defaults.set(paths, forKey: declinedPathsKey)
+    }
+
+    /// The bundle paths the user has declined to move from.
+    ///
+    /// - Parameter defaults: Where declined paths are remembered.
+    /// - Returns: The stored paths; empty when none are stored or the stored
+    ///   value is not an array of strings.
+    private static func declinedPaths(in defaults: UserDefaults) -> [String] {
+        defaults.stringArray(forKey: declinedPathsKey) ?? []
+    }
+
     /// Ask, and move if the user agrees.
     ///
     /// Declining must leave the app running exactly where it is — never quit.
@@ -98,12 +171,15 @@ public enum MoveToApplications {
     ///   - onRelaunchFailed: Called on the main thread when the bundle was
     ///     moved but the installed copy did not start, so this copy is the
     ///     only one running and has to carry on.
+    ///   - defaults: Where a "Not Now" is remembered, so the same bundle
+    ///     path is not offered again.
     /// - Returns: Whether the bundle was moved. False when no move was
-    ///   needed, the user declined, or the move failed.
+    ///   needed, the user declined now or earlier, or the move failed.
     @discardableResult
     public static func offerMoveIfNeeded(bundleURL: URL = Bundle.main.bundleURL,
-                                         onRelaunchFailed: @escaping () -> Void = {}) -> Bool {
-        guard shouldOfferMove(from: bundleURL) else {
+                                         onRelaunchFailed: @escaping () -> Void = {},
+                                         defaults: UserDefaults = .standard) -> Bool {
+        guard shouldOfferMove(from: bundleURL, defaults: defaults) else {
             return false
         }
 
@@ -122,6 +198,7 @@ public enum MoveToApplications {
 
         guard alert.runModal() == .alertFirstButtonReturn else {
             ZonesLog.info(logPrefix, "user declined the move to /Applications")
+            recordDeclinedMove(from: bundleURL, defaults: defaults)
 
             return false
         }
@@ -160,9 +237,66 @@ public enum MoveToApplications {
             return false
         }
 
+        // Before the relaunch, so the installed copy is not itself run
+        // translocated. A failure here is logged and does not undo the move.
+        removeQuarantine(from: destination, fileManager: fileManager)
         relaunch(at: destination, onFailure: onRelaunchFailed)
 
         return true
+    }
+
+    /// Take the quarantine attribute off an installed bundle and everything
+    /// inside it.
+    ///
+    /// The copy made from a quarantined download keeps the attribute, and
+    /// macOS translocates a quarantined app wherever it sits, so the copy in
+    /// /Applications would be run from a randomised path just as the
+    /// download was.
+    ///
+    /// - Parameters:
+    ///   - bundleURL: The installed bundle.
+    ///   - fileManager: The filesystem to walk the bundle through.
+    /// - Returns: Whether nothing under the bundle is left quarantined.
+    ///   False when an item's attribute could not be removed or the bundle
+    ///   could not be walked; each failure has been logged.
+    @discardableResult
+    static func removeQuarantine(from bundleURL: URL, fileManager: FileManager = .default) -> Bool {
+        guard let contents = fileManager.enumerator(at: bundleURL, includingPropertiesForKeys: nil) else {
+            ZonesLog.error(logPrefix, "could not list \(bundleURL.path) to remove its quarantine attribute")
+
+            return false
+        }
+
+        var isCleared = removeQuarantineAttribute(at: bundleURL)
+
+        for case let itemURL as URL in contents where !removeQuarantineAttribute(at: itemURL) {
+            isCleared = false
+        }
+
+        return isCleared
+    }
+
+    /// Take the quarantine attribute off one item, without following a
+    /// symbolic link to whatever it points at.
+    ///
+    /// - Parameter itemURL: The file, directory or link to clear.
+    /// - Returns: Whether the item is now free of the attribute, which
+    ///   includes never having had it. A failure has been logged.
+    private static func removeQuarantineAttribute(at itemURL: URL) -> Bool {
+        guard removexattr(itemURL.path, quarantineAttribute, XATTR_NOFOLLOW) != 0 else {
+            return true
+        }
+
+        let code = errno
+
+        guard code != ENOATTR else {
+            return true
+        }
+
+        ZonesLog.error(logPrefix, "quarantine attribute could not be removed from \(itemURL.path): "
+                       + String(cString: strerror(code)))
+
+        return false
     }
 
     /// Copy the bundle to the staging path, then put it at the destination,
