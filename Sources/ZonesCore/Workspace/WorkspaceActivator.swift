@@ -134,8 +134,8 @@ public final class WorkspaceActivator {
         self.windowProvider = windowProvider
         self.launcher = launcher
 
-        self.snapWindow = { window, frame in
-            snapper.snap(window: window, to: frame) != nil
+        self.snapWindow = Self.makeSnapWindow { window, frame in
+            snapper.snap(window: window, to: frame)
         }
 
         self.snapLaunchedWindow = { element, frame in
@@ -287,6 +287,21 @@ public final class WorkspaceActivator {
         }
 
         return Target(display: display.identity, layoutID: layoutID, frame: CoordinateConverter.appKitToCG(bounding))
+    }
+
+    /// Wraps a window-snapping function into the default `snapWindow` closure,
+    /// counting a window as placed only when its snap verdict counts as placed.
+    ///
+    /// - Parameter snap: Attempts to snap a window to a frame in CG screen
+    ///   coordinates, returning the outcome or nil when no Accessibility
+    ///   element was found.
+    /// - Returns: A closure returning true when the window counts as placed.
+    static func makeSnapWindow(
+        using snap: @escaping (WindowInfo, CGRect) -> SnapResult?
+    ) -> (WindowInfo, CGRect) -> Bool {
+        { window, frame in
+            snap(window, frame)?.verdict.countsAsPlaced ?? false
+        }
     }
 
     /// Moves an open window into its target and remembers it there.

@@ -18,6 +18,10 @@ final class WorkspaceProfileTests: XCTestCase {
     private static let columns = 3
     private static let commandOptionW = KeyCombo(keyCode: UInt16(kVK_ANSI_W),
                                                  modifierFlags: NSEvent.ModifierFlags([.command, .option]).rawValue)
+    private static let refusedWindowFrame = CGRect(x: 200, y: 200, width: 658, height: 423)
+    private static let refusedPlacedMessage = "A window that refused both axes must not be reported as placed"
+    private static let refusedSkippedMessage = "A window that refused both axes must be skipped"
+    private static let refusedMemoryMessage = "A window that refused both axes must not be recorded in zone memory"
 
     private var storage: InMemorySettingsStorage!
     private var store: WorkspaceProfileStore!
@@ -194,6 +198,35 @@ final class WorkspaceProfileTests: XCTestCase {
         let remembered = try XCTUnwrap(assignments.assignment(for: window))
         XCTAssertEqual(remembered.layoutID, layout.id)
         XCTAssertEqual(remembered.zoneIndices, profile.placements[0].zoneIndices)
+    }
+
+    /// Verifies that a placement whose snap refuses both axes is skipped and
+    /// not recorded in zone memory when driven through the default snapWindow
+    /// decision.
+    func testAWindowRefusingBothAxesIsSkippedAndNotRemembered() {
+        let profile = makeProfile(placing: [Self.terminal])
+        let window = open(Self.terminal)
+        let assignments = ZoneAssignmentStore(fileURL: assignmentsURL)
+        let activator = makeActivator(assignments: assignments)
+
+        activator.snapWindow = WorkspaceActivator.makeSnapWindow { _, target in
+            SnapResult(
+                verdict: .axisRefused(
+                    widthRefused: true,
+                    heightRefused: true,
+                    actual: Self.refusedWindowFrame,
+                    target: target
+                ),
+                targetFrame: target,
+                actualFrame: Self.refusedWindowFrame
+            )
+        }
+
+        let activation = activator.activate(profile)
+
+        XCTAssertTrue(activation.placed.isEmpty, Self.refusedPlacedMessage)
+        XCTAssertEqual(activation.skipped, profile.placements, Self.refusedSkippedMessage)
+        XCTAssertNil(assignments.assignment(for: window), Self.refusedMemoryMessage)
     }
 
     // MARK: - Titles the window server withholds

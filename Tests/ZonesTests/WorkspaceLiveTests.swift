@@ -15,6 +15,13 @@ final class WorkspaceLiveTests: XCTestCase {
     private static let restoreTimeLimit: TimeInterval = 0.3
     private static let windowWaitLimit: TimeInterval = 10
     private static let pollInterval: TimeInterval = 0.1
+    private static let settlePollCount = 3
+    private static let settlePollInterval: TimeInterval = 0.15
+    private static let settleTimeLimit: TimeInterval = 10
+    private static let initialStablePollCount = 0
+    private static let firstStablePollCount = 1
+    private static let stablePollStep = 1
+    private static let settleFailureMessage = "TextEdit windows did not settle before timeout"
     private static let documentNames = ["Zones workspace A.txt", "Zones workspace B.txt"]
     private static let tempDirectoryPrefix = "zones_workspace_live_"
     private static let assignmentsFileName = "workspace_live_assignments.json"
@@ -168,7 +175,7 @@ final class WorkspaceLiveTests: XCTestCase {
     }
 
     /// Writes two text files and opens them in TextEdit, waiting until both
-    /// windows are listed.
+    /// windows are listed and their frames have settled.
     ///
     /// - Throws: When the files cannot be written or the windows do not appear.
     private func openTwoDocuments() throws {
@@ -193,6 +200,51 @@ final class WorkspaceLiveTests: XCTestCase {
         }
 
         XCTAssertGreaterThanOrEqual(textEditWindows().count, Self.columns)
+        XCTAssertTrue(waitUntilWindowsSettle(), Self.settleFailureMessage)
+    }
+
+    /// Waits until both TextEdit windows are listed with unchanged frames
+    /// across `settlePollCount` consecutive polls.
+    ///
+    /// - Returns: True when the windows settled before `settleTimeLimit`.
+    private func waitUntilWindowsSettle() -> Bool {
+        let deadline = Date().addingTimeInterval(Self.settleTimeLimit)
+        var previousFrames: [CGWindowID: CGRect]?
+        var stablePolls = Self.initialStablePollCount
+
+        while Date() < deadline {
+            let currentFrames = settledFrameSnapshot()
+
+            if let currentFrames, currentFrames == previousFrames {
+                stablePolls += Self.stablePollStep
+
+                if stablePolls >= Self.settlePollCount {
+                    return true
+                }
+            } else {
+                previousFrames = currentFrames
+                stablePolls = currentFrames == nil ? Self.initialStablePollCount : Self.firstStablePollCount
+            }
+
+            RunLoop.current.run(until: Date().addingTimeInterval(Self.settlePollInterval))
+        }
+
+        return false
+    }
+
+    /// Snapshots TextEdit's listed window frames once at least `columns`
+    /// windows are present.
+    ///
+    /// - Returns: Each window's bounds keyed by window ID, or nil when fewer
+    ///   than `columns` windows are listed.
+    private func settledFrameSnapshot() -> [CGWindowID: CGRect]? {
+        let windows = textEditWindows()
+
+        guard windows.count >= Self.columns else {
+            return nil
+        }
+
+        return Dictionary(windows.map { ($0.windowID, $0.bounds) }) { first, _ in first }
     }
 
     /// Whether the login session's screen is locked.
@@ -209,13 +261,16 @@ final class WorkspaceLiveTests: XCTestCase {
         WindowListProvider().listWindows().filter { $0.bundleIdentifier == Self.textEdit }
     }
 
-    /// Checks that each zone of the layout holds one TextEdit window.
+    /// Checks that each zone of the layout holds one TextEdit window after the
+    /// window server finishes publishing the committed Accessibility frames.
     ///
     /// - Parameters:
     ///   - layout: The layout restored.
     ///   - display: The display it is on.
     /// - Throws: When the window list cannot be read.
     private func assertWindowsFill(_ layout: ZoneLayout, on display: ScreenGeometry) throws {
+        XCTAssertTrue(waitUntilWindowsSettle(), Self.settleFailureMessage)
+
         let zones = ZoneResolver.resolveAll(layout, in: display.visibleFrame,
                                             spacing: ZoneSpacing(settings: AppSettings()))
             .map { CoordinateConverter.appKitToCG($0) }
