@@ -59,13 +59,13 @@ final class ShortcutRecorderViewTests: XCTestCase {
 
     func testAChordWithModifiersIsRecordedAndEndsRecording() throws {
         recorder.startRecording()
-        recorder.handleKeyDown(try keyDown(kVK_ANSI_1, [.control, .option, .command]))
+        recorder.handleKeyDown(try keyDown(kVK_ANSI_E, [.control, .option, .command]))
 
-        let expected = KeyCombo(keyCode: UInt16(kVK_ANSI_1),
+        let expected = KeyCombo(keyCode: UInt16(kVK_ANSI_E),
                                 modifierFlags: NSEvent.ModifierFlags([.control, .option, .command]).rawValue)
         XCTAssertEqual(recorder.keyCombo, expected)
         XCTAssertEqual(recordedCombos, [expected])
-        XCTAssertTrue(warnings.isEmpty, "⌃⌥⌘1 shadows nothing")
+        XCTAssertTrue(warnings.isEmpty, "⌃⌥⌘E shadows nothing")
         XCTAssertEqual(suspensions, [true, false], "recording a chord must hand keys back to the tap")
     }
 

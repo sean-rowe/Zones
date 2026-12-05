@@ -90,6 +90,20 @@ public struct ZoneShortcuts: Codable, Equatable, Sendable {
         return previousOwners
     }
 
+    /// Clears a chord from every action that has it, when something other
+    /// than an action (a workspace) takes it.
+    ///
+    /// - Parameter combo: The chord; `.empty` clears nothing.
+    public mutating func release(_ combo: KeyCombo) {
+        guard !combo.isEmpty else {
+            return
+        }
+
+        for action in ZoneShortcutAction.allCases where self[action] == combo {
+            self[action] = .empty
+        }
+    }
+
     /// The action a key event is the shortcut of.
     ///
     /// - Parameter event: A key-down event.

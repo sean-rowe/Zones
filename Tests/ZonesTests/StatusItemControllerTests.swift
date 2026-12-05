@@ -9,6 +9,12 @@ final class StatusItemControllerTests: XCTestCase {
     private var statusTitle = "Zones is active"
     private var trialLine: String?
     private var editorShortcut = ZoneShortcuts.defaults[.openEditor]
+    private var workspaces: [WorkspaceProfile] = []
+    private var restoredWorkspaces: [UUID] = []
+
+    /// Two saved workspaces for the submenu to list.
+    private static let coding = WorkspaceProfile(name: "Coding", displayLayouts: [], placements: [])
+    private static let writing = WorkspaceProfile(name: "Writing", displayLayouts: [], placements: [])
 
     private func makeController() -> StatusItemController {
         let actions = StatusItemController.Actions(
@@ -17,6 +23,9 @@ final class StatusItemControllerTests: XCTestCase {
             openEditor: { [unowned self] in self.opened.append("editor") },
             openCheckout: { [unowned self] in self.opened.append("checkout") },
             openSettings: { [unowned self] in self.opened.append("settings") },
+            workspaces: { [unowned self] in self.workspaces },
+            restoreWorkspace: { [unowned self] in self.restoredWorkspaces.append($0) },
+            saveWorkspace: { [unowned self] in self.opened.append("save workspace") },
             checkForUpdates: { [unowned self] in self.opened.append("updates") },
             showAbout: { [unowned self] in self.opened.append("about") },
             editorShortcut: { [unowned self] in self.editorShortcut }
@@ -90,10 +99,13 @@ final class StatusItemControllerTests: XCTestCase {
 
     func testEveryActionableMenuItemIsEnabledAndTargeted() {
         trialLine = "Trial expired — Buy Zones…"
+        // With a workspace saved, the Workspaces submenu has no disabled
+        // placeholder line, so every item below the status line acts.
+        workspaces = [Self.coding]
         let controller = makeController()
         controller.rebuildMenu()
 
-        let actionable = controller.menu.items.filter {
+        let actionable = Self.leafItems(of: controller.menu).filter {
             !$0.isSeparatorItem && $0.tag != StatusItemController.statusMenuItemTag
         }
 
@@ -145,6 +157,70 @@ final class StatusItemControllerTests: XCTestCase {
         let edit = try XCTUnwrap(controller.menu.items.first { $0.title.hasPrefix("Edit Layout") })
 
         XCTAssertFalse(edit.allowsAutomaticKeyEquivalentMirroring)
+    }
+
+    // MARK: - Workspaces (ZONES-218)
+
+    func testTheWorkspacesSubmenuListsEachWorkspaceThenSave() throws {
+        workspaces = [Self.coding, Self.writing]
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let submenu = try XCTUnwrap(workspacesSubmenu(of: controller))
+
+        XCTAssertEqual(submenu.items.map(\.title),
+                       [Self.coding.name, Self.writing.name, "", StatusItemController.saveWorkspaceTitle])
+    }
+
+    func testWithNoWorkspacesTheSubmenuSaysSoAndOffersSave() throws {
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let submenu = try XCTUnwrap(workspacesSubmenu(of: controller))
+
+        XCTAssertEqual(submenu.items.first?.title, StatusItemController.noWorkspacesTitle)
+        XCTAssertEqual(submenu.items.first?.isEnabled, false)
+        XCTAssertEqual(submenu.items.last?.title, StatusItemController.saveWorkspaceTitle)
+    }
+
+    func testChoosingAWorkspaceRestoresIt() throws {
+        workspaces = [Self.coding, Self.writing]
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let item = try XCTUnwrap(workspacesSubmenu(of: controller)?.items.first { $0.title == Self.writing.name })
+
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        XCTAssertEqual(restoredWorkspaces, [Self.writing.id])
+    }
+
+    func testChoosingSaveSavesTheWorkspace() throws {
+        let controller = makeController()
+        controller.rebuildMenu()
+
+        let item = try XCTUnwrap(workspacesSubmenu(of: controller)?.items.last)
+
+        XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        XCTAssertEqual(opened, ["save workspace"])
+    }
+
+    /// The Workspaces item's submenu.
+    ///
+    /// - Parameter controller: The controller whose menu to search.
+    /// - Returns: The submenu, or nil when the menu has no Workspaces item.
+    private func workspacesSubmenu(of controller: StatusItemController) -> NSMenu? {
+        controller.menu.items.first { $0.title == StatusItemController.workspacesTitle }?.submenu
+    }
+
+    /// Every item a click can reach: the menu's own, and its submenus' in
+    /// place of the items that hold them.
+    ///
+    /// - Parameter menu: The menu.
+    /// - Returns: The items.
+    private static func leafItems(of menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { item in
+            item.submenu.map(leafItems) ?? [item]
+        }
     }
 
     func testAPlainClickOpensTheEditorAndASecondaryClickTheMenu() {

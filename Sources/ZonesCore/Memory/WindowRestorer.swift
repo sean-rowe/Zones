@@ -43,6 +43,10 @@ public final class WindowRestorer {
     private let workspaceNotificationCenter: NotificationCenter
     private let notificationCenter: NotificationCenter
     private var launchObserver: NSObjectProtocol?
+
+    /// Apps whose next launch something else is placing (a workspace being
+    /// restored), so their remembered zone must not be applied on top.
+    private var launchesPlacedElsewhere: Set<String> = []
     private var displayObserver: NSObjectProtocol?
 
     /// Creates a restorer; it does nothing until `start()` is called.
@@ -116,6 +120,13 @@ public final class WindowRestorer {
 
     // MARK: - App Launch Restoration
 
+    /// Leaves an app's next launch alone: whoever opened it places its window.
+    ///
+    /// - Parameter bundleIdentifier: The app being opened.
+    public func leaveNextLaunchAlone(of bundleIdentifier: String) {
+        launchesPlacedElsewhere.insert(bundleIdentifier)
+    }
+
     /// Snaps a newly launched application's window back into its remembered
     /// zone, if the user has asked for that.
     ///
@@ -128,16 +139,19 @@ public final class WindowRestorer {
     }
 
     /// Snaps a launched application's first window into the zone its bundle
-    /// was last snapped to, when snap-on-launch is on.
+    /// was last snapped to, when snap-on-launch is on and the launch was not
+    /// claimed by `leaveNextLaunchAlone(of:)`.
     ///
     /// Separate from `handleAppLaunch` because an `NSRunningApplication`
-    /// cannot be made for a test, and the setting check belongs here, where a
-    /// test reaches it.
+    /// cannot be made for a test, and the skip-consume and setting check belong
+    /// here, where a test reaches them.
     ///
     /// - Parameters:
     ///   - bundleIdentifier: the launched application's bundle identifier.
     ///   - pid: its process ID, used to wait for its first window.
     public func restoreLaunchedApplication(bundleIdentifier: String, pid: pid_t) {
+        guard launchesPlacedElsewhere.remove(bundleIdentifier) == nil else { return }
+
         guard settings.current.snapOnAppLaunch else { return }
 
         guard let assignment = assignmentStore.latestAssignment(forBundleIdentifier: bundleIdentifier) else { return }

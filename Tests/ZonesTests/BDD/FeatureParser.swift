@@ -22,8 +22,10 @@ struct ParsedFeature {
     let unrecognisedLines: [String]
 }
 
-/// A deliberately small Gherkin parser: Feature, Scenario, and
+/// A deliberately small Gherkin parser: Feature, Background, Scenario, and
 /// Given/When/Then/And/But. Enough for the scenarios Zones writes, and no more.
+///
+/// A Background's steps run at the start of every scenario after it.
 enum FeatureParser {
     static func parse(_ source: String) -> ParsedFeature {
         var featureName = ""
@@ -32,6 +34,8 @@ enum FeatureParser {
         var currentSteps: [ParsedStep] = []
         var lastKeyword = "given"
         var unrecognised: [String] = []
+        var backgroundSteps: [ParsedStep] = []
+        var isInBackground = false
 
         func closeScenario() {
             guard let name = currentName else { return }
@@ -44,20 +48,34 @@ enum FeatureParser {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
 
+            let isInBlock = isInBackground || currentName != nil
+
             if let rest = value(of: "Feature:", in: line) {
                 featureName = rest
+            } else if value(of: "Background:", in: line) != nil {
+                closeScenario()
+                isInBackground = true
+                lastKeyword = "given"
             } else if let rest = value(of: "Scenario:", in: line) {
                 closeScenario()
+                isInBackground = false
                 currentName = rest
+                currentSteps = backgroundSteps
                 lastKeyword = "given"
-            } else if let (keyword, text) = step(in: line) {
+            } else if let (keyword, text) = step(in: line), isInBlock {
                 // And/But continue whichever keyword preceded them.
                 let resolved = (keyword == "and" || keyword == "but") ? lastKeyword : keyword
                 lastKeyword = resolved
-                currentSteps.append(ParsedStep(keyword: resolved, text: text))
-            } else if currentName != nil {
+
+                if isInBackground {
+                    backgroundSteps.append(ParsedStep(keyword: resolved, text: text))
+                } else {
+                    currentSteps.append(ParsedStep(keyword: resolved, text: text))
+                }
+            } else if isInBlock || step(in: line) != nil {
                 // Prose above the first Scenario is the feature description and
-                // is fine. Prose *inside* a scenario is a broken step.
+                // is fine. Prose *inside* a block is a broken step, and a step
+                // outside every block belongs to no scenario.
                 unrecognised.append(line)
             }
         }

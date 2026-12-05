@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import Carbon.HIToolbox
 @testable import ZonesCore
 
 /// ZONES-286: the Settings window's panes read and write the settings.
@@ -14,6 +15,9 @@ final class SettingsWindowTests: XCTestCase {
 
     /// A different app that happens to have Alpha's name.
     private static let otherAlpha = ExcludableApp(bundleIdentifier: "com.example.other-alpha", name: "Alpha")
+
+    /// More saved workspaces than the Workspaces tab shows without scrolling.
+    private static let manyWorkspaces = 20
 
     /// How far a laid-out width may differ from the one asked for.
     private static let layoutAccuracy: CGFloat = 0.5
@@ -112,7 +116,7 @@ final class SettingsWindowTests: XCTestCase {
     }
 
     func testTheOpacitySliderKeepsItsWidthWhenLaidOut() throws {
-        let controller = SettingsWindowController(settings: settings)
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
         let general = try XCTUnwrap(controller.panes.first as? GeneralSettingsPane)
 
         controller.window?.contentView?.layoutSubtreeIfNeeded()
@@ -216,15 +220,48 @@ final class SettingsWindowTests: XCTestCase {
 
     // MARK: - The window (AC1, AC5)
 
-    func testTheWindowHasGeneralShortcutsAndExcludedAppsTabs() {
-        let controller = SettingsWindowController(settings: settings)
+    func testTheWindowHasATabForEachPane() {
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
 
-        XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Excluded Apps"])
+        XCTAssertEqual(controller.panes.map(\.title), ["General", "Shortcuts", "Workspaces", "Excluded Apps"])
         XCTAssertEqual(controller.window?.title, "Zones Settings")
     }
 
+    func testEveryTabFitsTheWindowWithoutResizingItEvenWithManyWorkspaces() throws {
+        let many = (0..<Self.manyWorkspaces).map {
+            WorkspaceProfile(name: "Workspace \($0)", displayLayouts: [], placements: [])
+        }
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore(holding: many))
+        let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
+        var sizes: [String: NSSize] = [:]
+
+        for (index, pane) in controller.panes.enumerated() {
+            tabView.selectTabViewItem(at: index)
+            controller.window?.layoutIfNeeded()
+            sizes[pane.title] = controller.window?.frame.size
+        }
+
+        XCTAssertEqual(Set(sizes.values.map { "\($0)" }).count, 1, "the window changes size between tabs: \(sizes)")
+    }
+
+    func testEverySavedWorkspacesRowIsVisible() throws {
+        let controller = SettingsWindowController(settings: settings,
+                                                  workspaces: makeWorkspaceStore(holding: [Self.coding, Self.writing]))
+        let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
+        let index = try XCTUnwrap(controller.panes.firstIndex { $0 is WorkspacesSettingsPane })
+        let pane = try XCTUnwrap(controller.panes[index] as? WorkspacesSettingsPane)
+
+        tabView.selectTabViewItem(at: index)
+        controller.window?.layoutIfNeeded()
+
+        for row in pane.rows.values {
+            XCTAssertEqual(row.recorder.visibleRect.size, row.recorder.bounds.size, "a row is hidden or cut off")
+            XCTAssertGreaterThan(row.recorder.bounds.height, 0)
+        }
+    }
+
     func testPresentingShowsValuesChangedWhileTheWindowWasClosed() throws {
-        let controller = SettingsWindowController(settings: settings)
+        let controller = SettingsWindowController(settings: settings, workspaces: makeWorkspaceStore())
         let general = try XCTUnwrap(controller.panes.first as? GeneralSettingsPane)
 
         settings.update { $0.activationModifier = .command }
@@ -248,6 +285,8 @@ final class SettingsWindowTests: XCTestCase {
         let controller = SettingsWindowController(panes: [
             GeneralSettingsPane(settings: settings),
             ShortcutsSettingsPane(settings: settings, confirmShadowedChord: { _, _ in false }),
+            WorkspacesSettingsPane(store: makeWorkspaceStore(holding: [Self.coding, Self.writing]),
+                                   confirmShadowedChord: { _, _ in false }),
             makeExcludedAppsPane(),
         ])
         let tabView = try XCTUnwrap(controller.window?.contentView as? NSTabView)
@@ -288,6 +327,26 @@ final class SettingsWindowTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Two saved workspaces for the snapshot to show.
+    private static let coding = WorkspaceProfile(
+        name: "Coding",
+        shortcut: KeyCombo(keyCode: UInt16(kVK_ANSI_C), modifierFlags: ZoneShortcuts.defaultModifiers),
+        displayLayouts: [], placements: []
+    )
+    private static let writing = WorkspaceProfile(name: "Writing", launchesMissingApps: true,
+                                                  displayLayouts: [], placements: [])
+
+    /// A workspace store kept in memory.
+    ///
+    /// - Parameter profiles: The workspaces it starts with.
+    /// - Returns: The store.
+    private func makeWorkspaceStore(holding profiles: [WorkspaceProfile] = []) -> WorkspaceProfileStore {
+        let store = WorkspaceProfileStore(storage: InMemorySettingsStorage(), notificationCenter: NotificationCenter())
+        profiles.forEach(store.save)
+
+        return store
+    }
 
     /// An Excluded Apps pane offering the given running apps.
     ///

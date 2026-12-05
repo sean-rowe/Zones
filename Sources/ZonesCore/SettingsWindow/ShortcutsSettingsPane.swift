@@ -23,6 +23,7 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
 
     private let settings: Settings
     private let confirmShadowedChord: (KeyCombo, String) -> Bool
+    private let releaseFromWorkspaces: (KeyCombo) -> Void
 
     /// A pane showing and editing one settings store's shortcuts.
     ///
@@ -30,10 +31,14 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
     ///   - settings: The settings the recorders read and write.
     ///   - confirmShadowedChord: Asks whether to take a chord other apps
     ///     commonly own, given the chord and what it would shadow.
+    ///   - releaseFromWorkspaces: Clears a chord from any saved workspace
+    ///     that has it, once an action has taken it.
     init(settings: Settings,
-         confirmShadowedChord: @escaping (KeyCombo, String) -> Bool = ShortcutsSettingsPane.askToShadow) {
+         confirmShadowedChord: @escaping (KeyCombo, String) -> Bool = ShortcutsSettingsPane.askToShadow,
+         releaseFromWorkspaces: @escaping (KeyCombo) -> Void = { _ in }) {
         self.settings = settings
         self.confirmShadowedChord = confirmShadowedChord
+        self.releaseFromWorkspaces = releaseFromWorkspaces
         self.recorders = Dictionary(uniqueKeysWithValues: ZoneShortcutAction.allCases.map { ($0, ShortcutRecorderView()) })
         super.init(frame: .zero)
 
@@ -63,8 +68,19 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
 
     // MARK: - Actions
 
+    /// Resets every action shortcut to its default and releases those chords
+    /// from any saved workspace holding them.
     @objc private func restoreDefaults() {
         settings.update { $0.shortcuts = .defaults }
+
+        for action in ZoneShortcutAction.allCases {
+            let combo = ZoneShortcuts.defaults[action]
+
+            if !combo.isEmpty {
+                releaseFromWorkspaces(combo)
+            }
+        }
+
         reloadFromSettings()
     }
 
@@ -78,6 +94,10 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
             }
             recorder.onKeyComboChanged = { [weak self] combo in
                 self?.settings.update { $0.shortcuts.assign(combo, to: action) }
+
+                if !combo.isEmpty {
+                    self?.releaseFromWorkspaces(combo)
+                }
 
                 // An action whose shortcut was just taken shows it cleared.
                 self?.reloadFromSettings()
@@ -118,7 +138,7 @@ final class ShortcutsSettingsPane: NSView, SettingsPane {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Use \(combo.displayString) for Zones?"
-        alert.informativeText = "\(warning) While it is a Zones shortcut, the app in front won't receive it."
+        alert.informativeText = warning
         alert.addButton(withTitle: ConfirmButton.cancel)
         alert.addButton(withTitle: ConfirmButton.useAnyway)
 

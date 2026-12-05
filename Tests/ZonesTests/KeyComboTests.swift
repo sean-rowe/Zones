@@ -5,27 +5,30 @@ import Carbon.HIToolbox
 
 final class KeyComboTests: XCTestCase {
     func testShadowingWarningDetectsBrowserTabKeys() {
-        // ⌘1 is keyCode 18 with .command
-        let cmd1 = KeyCombo(keyCode: 18, modifierFlags: NSEvent.ModifierFlags.command.rawValue)
+        let cmd1 = KeyCombo(keyCode: UInt16(kVK_ANSI_1), modifierFlags: NSEvent.ModifierFlags.command.rawValue)
         let warning = KeyCombo.shadowingWarning(for: cmd1)
         XCTAssertNotNil(warning, "⌘1 must produce a shadowing warning")
     }
 
     func testShadowingWarningDetectsTabCyclingKey() {
-        // ⌃Tab is keyCode 48 with .control
-        let ctrlTab = KeyCombo(keyCode: 48, modifierFlags: NSEvent.ModifierFlags.control.rawValue)
+        let ctrlTab = KeyCombo(keyCode: UInt16(kVK_Tab), modifierFlags: NSEvent.ModifierFlags.control.rawValue)
         let warning = KeyCombo.shadowingWarning(for: ctrlTab)
         XCTAssertNotNil(warning, "⌃Tab must produce a shadowing warning")
     }
 
-    func testSafeChordHasNoShadowingWarning() {
-        // ⌃⌥⌘1 has [.control, .option, .command]
-        let safeChord = KeyCombo(
-            keyCode: 18,
-            modifierFlags: NSEvent.ModifierFlags([.control, .option, .command]).rawValue
-        )
-        let warning = KeyCombo.shadowingWarning(for: safeChord)
-        XCTAssertNil(warning, "⌃⌥⌘1 is safe and must not produce a shadowing warning")
+    func testAZoneKeyIsConfirmedBeforeItIsTaken() {
+        let zoneOne = KeyCombo(keyCode: UInt16(kVK_ANSI_1),
+                               modifierFlags: NSEvent.ModifierFlags([.control, .option, .command]).rawValue)
+
+        XCTAssertNotNil(KeyCombo.shadowingWarning(for: zoneOne),
+                        "⌃⌥⌘1 moves the front window to zone 1; taking it silently loses that")
+    }
+
+    func testAChordNothingUsesHasNoShadowingWarning() {
+        let free = KeyCombo(keyCode: UInt16(kVK_ANSI_E),
+                            modifierFlags: NSEvent.ModifierFlags([.control, .option]).rawValue)
+
+        XCTAssertNil(KeyCombo.shadowingWarning(for: free))
     }
 
     func testDisplayStringFormatsModifiers() {
